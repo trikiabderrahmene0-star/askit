@@ -15,10 +15,15 @@ const merriweather = Merriweather({
 });
 
 export const metadata: Metadata = {
-  title: "Askit — Plateforme d'évaluation et de suivi scolaire",
-  description: "Créez, évaluez et suivez vos élèves avec l'intelligence artificielle.",
+  title: {
+    default: "Askit — Plateforme pédagogique",
+    template: "%s | Askit",
+  },
+  description: "Création d'exercices, évaluations et suivi pédagogique.",
   icons: {
     icon: "/logo.png",
+    shortcut: "/logo.png",
+    apple: "/logo.png",
   },
 };
 
