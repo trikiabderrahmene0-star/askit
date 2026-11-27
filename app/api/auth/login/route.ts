@@ -6,29 +6,47 @@ import { createSession } from "@/lib/auth";
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const username = body.username?.trim();
+    const username = body.username?.trim().toLowerCase();
     const password = body.password;
+
+    if (!username || !password) {
+      return NextResponse.json(
+        { error: "Veuillez remplir tous les champs." },
+        { status: 400 }
+      );
+    }
 
     const { data: user, error } = await supabase
       .from("users")
       .select("*")
       .eq("username", username)
-      .single();
+      .maybeSingle();
 
-    if (error || !user) {
-      console.log("1. Utilisateur non trouvé ou erreur Supabase :", error);
+    if (error) {
       return NextResponse.json(
-        { error: `Supabase: ${error?.message || "Utilisateur introuvable"}` },
+        { error: `Erreur base de données : ${error.message}` },
+        { status: 500 }
+      );
+    }
+
+    if (!user) {
+      return NextResponse.json(
+        { error: "Nom d'utilisateur ou mot de passe incorrect." },
         { status: 401 }
       );
     }
 
-    const isValid = await bcrypt.compare(password, user.password_hash);
-    console.log("2. Résultat bcrypt :", isValid, "| Hash lu :", user.password_hash);
+    if (user.role === "PENDING_ELEVE") {
+      return NextResponse.json(
+        { error: "Ton compte est en attente de validation par ton professeur." },
+        { status: 403 }
+      );
+    }
 
+    const isValid = await bcrypt.compare(password, user.password_hash);
     if (!isValid) {
       return NextResponse.json(
-        { error: "Mot de passe incorrect pour ce hash" },
+        { error: "Nom d'utilisateur ou mot de passe incorrect." },
         { status: 401 }
       );
     }
@@ -43,7 +61,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ role: user.role });
   } catch (err) {
-    console.error("3. Crash serveur :", err);
+    console.error("Erreur login :", err);
     return NextResponse.json({ error: "Erreur serveur" }, { status: 500 });
   }
 }

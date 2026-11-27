@@ -33,6 +33,7 @@ export interface StudentRecord {
   id: string;
   full_name: string;
   username: string | null;
+  email?: string | null;
   class_id: string | null;
   created_at: string;
 }
@@ -48,6 +49,7 @@ export interface GeneratedCredential {
 interface ClassesStudentsClientProps {
   initialClasses: ClassRecord[];
   initialStudents: StudentRecord[];
+  initialPendingStudents?: StudentRecord[];
 }
 
 function previewSlug(str: string) {
@@ -71,9 +73,30 @@ function generateClientPassword() {
 export default function ClassesStudentsClient({
   initialClasses,
   initialStudents,
+  initialPendingStudents = [],
 }: ClassesStudentsClientProps) {
   const [classes, setClasses] = useState<ClassRecord[]>(initialClasses);
   const [students, setStudents] = useState<StudentRecord[]>(initialStudents);
+  const [pendingStudents, setPendingStudents] = useState<StudentRecord[]>(
+    initialPendingStudents
+  );
+  const [pendingDrafts, setPendingDrafts] = useState<
+    Record<string, { username: string; password: string; classId: string }>
+  >(() => {
+    const init: Record<
+      string,
+      { username: string; password: string; classId: string }
+    > = {};
+    for (const req of initialPendingStudents) {
+      init[req.id] = {
+        username: req.username || "",
+        password: generateClientPassword(),
+        classId: req.class_id || "",
+      };
+    }
+    return init;
+  });
+  const [approvingId, setApprovingId] = useState<string | null>(null);
 
   // Filtre actif
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>("ALL");
@@ -112,8 +135,8 @@ export default function ClassesStudentsClient({
   const usernamePreview = (() => {
     const f = previewSlug(firstName);
     const l = previewSlug(lastName);
-    if (f && l) return `${f}.${l}`;
-    return f || l || "prenom.nom";
+    if (l && f) return `${l}.${f}`;
+    return l || f || "nom.prenom";
   })();
 
   // =========================================================================
@@ -211,6 +234,54 @@ export default function ClassesStudentsClient({
       setErrorMsg("Erreur réseau lors de la création des élèves.");
     } finally {
       setSavingStudent(false);
+    }
+  }
+
+  async function handleApprovePending(req: StudentRecord) {
+    const draft = pendingDrafts[req.id] || {
+      username: req.username || "",
+      password: generateClientPassword(),
+      classId: req.class_id || "",
+    };
+    setApprovingId(req.id);
+    setErrorMsg("");
+
+    try {
+      const res = await fetch("/api/students", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: req.id,
+          action: "APPROVE_REQUEST",
+          username: draft.username,
+          password: draft.password,
+          classId: draft.classId || null,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.error || "Erreur lors de la validation du compte.");
+      } else {
+        setPendingStudents((prev) => prev.filter((p) => p.id !== req.id));
+        if (data.student) {
+          setStudents((prev) => [data.student, ...prev]);
+        }
+        if (data.credential) {
+          setCredentialsModal([data.credential]);
+        }
+      }
+    } catch {
+      setErrorMsg("Erreur réseau lors de la validation.");
+    } finally {
+      setApprovingId(null);
+    }
+  }
+
+  async function handleRejectPending(id: string) {
+    const res = await fetch(`/api/students?id=${id}`, { method: "DELETE" });
+    if (res.ok) {
+      setPendingStudents((prev) => prev.filter((p) => p.id !== id));
     }
   }
 
@@ -650,7 +721,7 @@ export default function ClassesStudentsClient({
                         ))}
                       </select>
                       <p className="text-[11px] text-[#5C7469] mt-2">
-                        Chaque élève recevra automatiquement son identifiant unique <strong>prenom.nom</strong> et un mot de passe sécurisé prêt à imprimer.
+                        Chaque élève recevra automatiquement son identifiant unique <strong>nom.prenom</strong> et un mot de passe sécurisé prêt à imprimer.
                       </p>
                     </div>
 
@@ -670,6 +741,149 @@ export default function ClassesStudentsClient({
           </motion.form>
         )}
       </AnimatePresence>
+
+      {/* =====================================================================
+          DEMANDES D'AUTORISATION DE CRÉATION DE COMPTE ÉLÈVE
+         ===================================================================== */}
+      {pendingStudents.length > 0 && (
+        <div className="bg-amber-50/80 rounded-3xl border border-amber-200 p-5 sm:p-6 space-y-4 shadow-xs">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center font-bold">
+                <UserPlus className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-[#143628]">
+                  Demandes de création de compte ({pendingStudents.length})
+                </h2>
+                <p className="text-xs text-[#5C7469]">
+                  Vérifiez ou ajustez l&apos;identifiant (nom.prenom) et le mot de passe avant de valider l&apos;accès.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {pendingStudents.map((req) => {
+              const draft = pendingDrafts[req.id] || {
+                username: req.username || "",
+                password: generateClientPassword(),
+                classId: req.class_id || "",
+              };
+
+              return (
+                <div
+                  key={req.id}
+                  className="bg-white rounded-2xl border border-amber-200/80 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                >
+                  <div className="space-y-1 min-w-[200px]">
+                    <p className="font-bold text-sm text-[#143628]">
+                      {req.full_name}
+                    </p>
+                    <p className="text-xs text-[#5C7469]">
+                      {req.email || "Email non renseigné"}
+                    </p>
+                    <select
+                      value={draft.classId}
+                      onChange={(e) =>
+                        setPendingDrafts((prev) => ({
+                          ...prev,
+                          [req.id]: { ...draft, classId: e.target.value },
+                        }))
+                      }
+                      className="mt-1 px-2.5 py-1 rounded-lg bg-[#FAF9F5] border border-[#DFD8C8] text-xs font-semibold text-[#143628]"
+                    >
+                      <option value="">Sans classe</option>
+                      {classes.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5C7469] mb-1">
+                        Identifiant (nom.prenom)
+                      </label>
+                      <input
+                        type="text"
+                        value={draft.username}
+                        onChange={(e) =>
+                          setPendingDrafts((prev) => ({
+                            ...prev,
+                            [req.id]: { ...draft, username: e.target.value },
+                          }))
+                        }
+                        className="font-mono text-xs font-bold px-3 py-2 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-[#143628] w-44"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5C7469] mb-1">
+                        Mot de passe (modifiable)
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={draft.password}
+                          onChange={(e) =>
+                            setPendingDrafts((prev) => ({
+                              ...prev,
+                              [req.id]: { ...draft, password: e.target.value },
+                            }))
+                          }
+                          className="font-mono text-xs font-bold px-3 py-2 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-[#143628] w-36"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingDrafts((prev) => ({
+                              ...prev,
+                              [req.id]: {
+                                ...draft,
+                                password: generateClientPassword(),
+                              },
+                            }))
+                          }
+                          title="Régénérer un mot de passe"
+                          className="p-2 rounded-xl bg-[#F7F4EB] hover:bg-[#E5DFD0] border border-[#DFD8C8] cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5 text-[#143628]" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-4 sm:pt-4">
+                      <button
+                        type="button"
+                        disabled={approvingId === req.id}
+                        onClick={() => handleApprovePending(req)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-xs font-bold shadow-sm transition cursor-pointer disabled:opacity-50"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>
+                          {approvingId === req.id ? "Validation..." : "Valider"}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleRejectPending(req.id)}
+                        title="Refuser la demande"
+                        className="p-2 rounded-xl text-red-600 hover:bg-red-50 border border-red-200 transition cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* =====================================================================
           CARTES DES CLASSES / NIVEAUX (FILTRAGE INTERACTIF)

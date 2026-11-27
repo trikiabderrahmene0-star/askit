@@ -16,8 +16,8 @@ function slugifyPart(str: string): string {
 function buildBaseUsername(firstName: string, lastName: string): string {
   const f = slugifyPart(firstName);
   const l = slugifyPart(lastName);
-  if (f && l) return `${f}.${l}`;
-  return f || l || `eleve.${randomInt(100, 999)}`;
+  if (l && f) return `${l}.${f}`;
+  return l || f || `eleve.${randomInt(100, 999)}`;
 }
 
 function generateSecurePassword(): string {
@@ -26,7 +26,6 @@ function generateSecurePassword(): string {
   const digits = "23456789";
   const pick = (pool: string) => pool[randomInt(0, pool.length)];
 
-  // Format lisible et robuste : ex. K7mP-9xQ4
   return `${pick(upper)}${pick(digits)}${pick(lower)}${pick(upper)}-${pick(digits)}${pick(lower)}${pick(upper)}${pick(digits)}`;
 }
 
@@ -48,7 +47,6 @@ export async function POST(request: Request) {
     const body = await request.json();
     const { mode = "SINGLE", classId = null } = body;
 
-    // Récupération de tous les usernames existants pour garantir l'unicité
     const { data: existingUsers } = await supabase
       .from("users")
       .select("username");
@@ -71,7 +69,6 @@ export async function POST(request: Request) {
       return candidate;
     }
 
-    // Préparation de la liste des élèves à créer
     const entries: {
       firstName: string;
       lastName: string;
@@ -159,7 +156,6 @@ export async function POST(request: Request) {
       .select("id, full_name, username, class_id, created_at");
 
     if (error) {
-      console.error("Erreur création élèves :", error);
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
@@ -192,7 +188,73 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: "ID élève manquant" }, { status: 400 });
     }
 
-    // Réinitialisation du mot de passe avec génération d'une nouvelle fiche
+    // Validation d'une demande d'inscription élève
+    if (action === "APPROVE_REQUEST") {
+      const cleanUsername = String(body.username || "")
+        .trim()
+        .toLowerCase();
+      const plainPassword =
+        String(body.password || "").trim() || generateSecurePassword();
+
+      if (!cleanUsername) {
+        return NextResponse.json(
+          { error: "Le nom d'utilisateur est obligatoire." },
+          { status: 400 }
+        );
+      }
+
+      const { data: duplicate } = await supabase
+        .from("users")
+        .select("id")
+        .eq("username", cleanUsername)
+        .neq("id", id)
+        .maybeSingle();
+
+      if (duplicate) {
+        return NextResponse.json(
+          { error: `L'identifiant "${cleanUsername}" est déjà utilisé.` },
+          { status: 409 }
+        );
+      }
+
+      const passwordHash = await hashIfAvailable(plainPassword);
+      const updatePayload: Record<string, unknown> = {
+        role: "ELEVE",
+        username: cleanUsername,
+        password_hash: passwordHash,
+        password: plainPassword,
+      };
+      if (body.classId !== undefined) {
+        updatePayload.class_id = body.classId || null;
+      }
+
+      const { data, error } = await supabase
+        .from("users")
+        .update(updatePayload)
+        .eq("id", id)
+        .select("id, full_name, username, email, class_id, created_at")
+        .single();
+
+      if (error || !data) {
+        return NextResponse.json(
+          { error: error?.message || "Impossible de valider la demande" },
+          { status: 500 }
+        );
+      }
+
+      return NextResponse.json({
+        student: data,
+        credential: {
+          id: data.id,
+          fullName: data.full_name,
+          username: data.username,
+          password: plainPassword,
+          classId: data.class_id,
+        },
+      });
+    }
+
+    // Réinitialisation du mot de passe
     if (action === "RESET_PASSWORD") {
       const plainPassword = generateSecurePassword();
       const passwordHash = await hashIfAvailable(plainPassword);
