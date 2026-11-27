@@ -1,0 +1,196 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  SUPER_ADMIN
+  PROF
+  ELEVE
+}
+
+enum SessionMode {
+  TRAINING
+  EXAM
+}
+
+enum AttemptStatus {
+  IN_PROGRESS
+  SUBMITTED
+  GRADED
+}
+
+enum GradeSource {
+  AUTO_EXAM
+  MANUAL
+}
+
+enum PeriodType {
+  MONTHLY
+  TRIMESTER
+}
+
+model User {
+  id           String   @id @default(cuid())
+  username     String   @unique
+  passwordHash String
+  fullName     String
+  role         Role     @default(ELEVE)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // Si c'est un élève : sa classe
+  classId      String?
+  class        Class?   @relation("ClassStudents", fields: [classId], references: [id], onDelete: SetNull)
+
+  // Si c'est un prof : ses classes
+  taughtClasses Class[] @relation("TeacherClasses")
+
+  // Relations métier
+  createdSessions  QuizSession[]   @relation("SessionCreator")
+  targetedSessions QuizSession[]   @relation("SessionTargetStudent")
+  attempts         QuizAttempt[]
+  grades           Grade[]         @relation("StudentGrades")
+  givenGrades      Grade[]         @relation("TeacherGrades")
+  averages         PeriodAverage[]
+  uploadedDocs     Document[]      @relation("DocUploader")
+  targetedDocs     Document[]      @relation("DocTargetStudent")
+  sentMessages     Message[]       @relation("SentMessages")
+  receivedMessages Message[]       @relation("ReceivedMessages")
+}
+
+model Class {
+  id        String   @id @default(cuid())
+  name      String   // ex: "3ème A"
+  level     String   // ex: "Collège" ou "Terminale"
+  createdAt DateTime @default(now())
+
+  teacherId String
+  teacher   User     @relation("TeacherClasses", fields: [teacherId], references: [id], onDelete: Cascade)
+
+  students     User[]        @relation("ClassStudents")
+  quizSessions QuizSession[]
+  documents    Document[]
+}
+
+model QuizSession {
+  id                     String      @id @default(cuid())
+  title                  String
+  mode                   SessionMode // TRAINING ou EXAM
+  subject                String
+  language               String      @default("Français")
+  difficulty             String      @default("Intermédiaire")
+  instructions           String?     @db.Text
+  courseContent          String?     @db.Text
+  totalPoints            Float       @default(20)
+  timeLimitMinutes       Int?        // null = pas de limite
+  showResultsImmediately Boolean     @default(true)
+  isPublished            Boolean     @default(false)
+  questionsJson          Json        // Tableau structuré des questions générées par l'IA
+  createdAt              DateTime    @default(now())
+
+  createdById     String
+  createdBy       User   @relation("SessionCreator", fields: [createdById], references: [id], onDelete: Cascade)
+
+  // Ciblage : une classe OU un élève précis
+  targetClassId   String?
+  targetClass     Class?  @relation(fields: [targetClassId], references: [id], onDelete: Cascade)
+  targetStudentId String?
+  targetStudent   User?   @relation("SessionTargetStudent", fields: [targetStudentId], references: [id], onDelete: Cascade)
+
+  attempts QuizAttempt[]
+}
+
+model QuizAttempt {
+  id          String        @id @default(cuid())
+  answersJson Json          // Réponses numériques de l'élève
+  score       Float?
+  maxScore    Float
+  tabSwitches Int           @default(0) // Anti-triche léger
+  status      AttemptStatus @default(IN_PROGRESS)
+  startedAt   DateTime      @default(now())
+  submittedAt DateTime?
+
+  sessionId String
+  session   QuizSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  studentId String
+  student   User        @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  grade     Grade?
+}
+
+model Grade {
+  id             String      @id @default(cuid())
+  title          String      // Nom de l'examen ou du devoir
+  subject        String
+  score          Float?      // null si absent
+  maxScore       Float       @default(20)
+  coefficient    Float       @default(1)
+  isAbsent       Boolean     @default(false)
+  source         GradeSource @default(MANUAL)
+  monthLabel     String?     // ex: "Novembre 2026"
+  trimesterLabel String?     // ex: "Trimestre 1"
+  createdAt      DateTime    @default(now())
+
+  studentId String
+  student   User   @relation("StudentGrades", fields: [studentId], references: [id], onDelete: Cascade)
+
+  teacherId String
+  teacher   User   @relation("TeacherGrades", fields: [teacherId], references: [id], onDelete: Cascade)
+
+  attemptId String?      @unique
+  attempt   QuizAttempt? @relation(fields: [attemptId], references: [id], onDelete: SetNull)
+}
+
+model PeriodAverage {
+  id           String     @id @default(cuid())
+  periodType   PeriodType // MONTHLY ou TRIMESTER
+  periodLabel  String     // ex: "Novembre 2026" ou "Trimestre 1"
+  average      Float
+  appreciation String?    @db.Text
+  publishedAt  DateTime   @default(now())
+
+  studentId String
+  student   User   @relation(fields: [studentId], references: [id], onDelete: Cascade)
+}
+
+model Document {
+  id                  String   @id @default(cuid())
+  title               String
+  description         String?
+  fileUrl             String
+  fileName            String
+  isStudentSubmission Boolean  @default(false)
+  createdAt           DateTime @default(now())
+
+  uploadedById    String
+  uploadedBy      User   @relation("DocUploader", fields: [uploadedById], references: [id], onDelete: Cascade)
+
+  targetClassId   String?
+  targetClass     Class? @relation(fields: [targetClassId], references: [id], onDelete: Cascade)
+  targetStudentId String?
+  targetStudent   User?  @relation("DocTargetStudent", fields: [targetStudentId], references: [id], onDelete: Cascade)
+}
+
+model Message {
+  id        String   @id @default(cuid())
+  subject   String?
+  content   String   @db.Text
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  senderId   String
+  sender     User   @relation("SentMessages", fields: [senderId], references: [id], onDelete: Cascade)
+  receiverId String
+  receiver   User   @relation("ReceivedMessages", fields: [receiverId], references: [id], onDelete: Cascade)
+
+  // Fil de discussion
+  parentId String?
+  parent   Message?  @relation("MessageThread", fields: [parentId], references: [id], onDelete: Cascade)
+  replies  Message[] @relation("MessageThread")
+}

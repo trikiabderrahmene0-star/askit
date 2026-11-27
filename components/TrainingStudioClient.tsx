@@ -1,0 +1,1167 @@
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { motion, AnimatePresence } from "framer-motion";
+import {
+  GraduationCap,
+  Plus,
+  ArrowLeft,
+  FileText,
+  Users,
+  UserCheck,
+  Clock,
+  Award,
+  Eye,
+  RefreshCw,
+  Trash2,
+  CheckCircle2,
+  Send,
+  Layers,
+  AlertCircle,
+  ShieldCheck,
+  Unlock,
+  X,
+} from "lucide-react";
+import AllowRetakeButton from "@/components/AllowRetakeButton";
+import SubjectSelect from "@/components/SubjectSelect";
+
+export interface QuestionItem {
+  id: string;
+  type:
+    | "QCM_UNIQUE"
+    | "QCM_MULTIPLE"
+    | "VRAI_FAUX"
+    | "REPONSE_COURTE"
+    | "TEXTE_A_TROUS";
+  prompt: string;
+  options: string[];
+  correctAnswers: string[];
+  explanation: string;
+  points: number;
+}
+
+export interface AssessmentRecord {
+  id: string;
+  mode?: "TRAINING" | "EXAM";
+  title: string;
+  subject: string;
+  difficulty: string;
+  exercise_type: string;
+  grading_mode: string;
+  coefficient?: number;
+  timer_mode: string;
+  timer_value: number;
+  result_release: string;
+  target_type: string;
+  target_ids: string[];
+  questions: QuestionItem[];
+  submissions_count?: number;
+  created_at: string;
+}
+
+interface TrainingStudioClientProps {
+  mode?: "TRAINING" | "EXAM";
+  initialSessions: AssessmentRecord[];
+  classes: { id: string; name: string }[];
+  students: { id: string; full_name: string; class_id: string | null }[];
+}
+
+const EXERCISE_TYPES = [
+  { id: "QCM_UNIQUE", label: "QCM (Choix unique)" },
+  { id: "QCM_MULTIPLE", label: "QCM (Choix multiple)" },
+  { id: "REPONSE_COURTE", label: "Réponses courtes" },
+  { id: "VRAI_FAUX", label: "Vrai / Faux" },
+  { id: "TEXTE_A_TROUS", label: "Texte à trous" },
+  { id: "MIXTE", label: "Format Mixte" },
+];
+
+const DIFFICULTIES = ["Facile", "Intermédiaire", "Difficile", "Adaptatif"];
+const LANGUAGES = ["Français", "Anglais", "Espagnol", "Allemand", "Arabe"];
+
+export default function TrainingStudioClient({
+  mode = "TRAINING",
+  initialSessions,
+  classes,
+  students,
+}: TrainingStudioClientProps) {
+  const router = useRouter();
+  const isExam = mode === "EXAM";
+
+  const [sessions, setSessions] = useState<AssessmentRecord[]>(initialSessions);
+  const [studioOpen, setStudioOpen] = useState(false);
+
+  // Paramètres pédagogiques
+  const [title, setTitle] = useState("");
+  const [subject, setSubject] = useState("");
+  const [language, setLanguage] = useState("Français");
+  const [difficulty, setDifficulty] = useState("Intermédiaire");
+  const [exerciseType, setExerciseType] = useState("MIXTE");
+  const [questionCount, setQuestionCount] = useState(5);
+
+  // Instructions & Ancrage cours
+  const [instructions, setInstructions] = useState("");
+  const [sourceContent, setSourceContent] = useState("");
+
+  // Ciblage & règles
+  const [targetType, setTargetType] = useState<"CLASSES" | "STUDENTS">("CLASSES");
+  const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
+  const [gradingMode, setGradingMode] = useState("20");
+  const [coefficient, setCoefficient] = useState(1);
+  const [timerMode, setTimerMode] = useState<"NONE" | "GLOBAL" | "PER_QUESTION">(
+    isExam ? "GLOBAL" : "NONE"
+  );
+  const [timerValue, setTimerValue] = useState(isExam ? 30 : 15);
+  const [resultRelease, setResultRelease] = useState<"IMMEDIATE" | "DEFERRED">(
+    isExam ? "DEFERRED" : "IMMEDIATE"
+  );
+
+  // État & Questions générées
+  const [generating, setGenerating] = useState(false);
+  const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
+  const [publishing, setPublishing] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+  const [questions, setQuestions] = useState<QuestionItem[]>([]);
+
+
+
+  function resetStudio() {
+    setTitle("");
+    setSubject("");
+    setLanguage("Français");
+    setDifficulty("Intermédiaire");
+    setExerciseType("MIXTE");
+    setQuestionCount(5);
+    setInstructions("");
+    setSourceContent("");
+    setTargetType("CLASSES");
+    setSelectedTargets([]);
+    setGradingMode("20");
+    setCoefficient(1);
+    setTimerMode(isExam ? "GLOBAL" : "NONE");
+    setTimerValue(isExam ? 30 : 15);
+    setResultRelease(isExam ? "DEFERRED" : "IMMEDIATE");
+    setQuestions([]);
+    setErrorMsg("");
+  }
+
+  function toggleTarget(id: string) {
+    setSelectedTargets((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }
+
+  async function handleGenerateAll() {
+    if (!subject.trim()) {
+      setErrorMsg("Veuillez renseigner la matière avant de générer.");
+      return;
+    }
+
+    setGenerating(true);
+    setErrorMsg("");
+
+    try {
+      const res = await fetch("/api/ai/generate-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subject,
+          language,
+          difficulty,
+          exerciseType,
+          questionCount,
+          instructions,
+          sourceContent,
+          singleRegenerate: false,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.error || "Erreur lors de la génération");
+      } else {
+        setQuestions(data.questions || []);
+        if (!title.trim()) {
+          setTitle(
+            isExam ? `Examen — ${subject}` : `Entraînement — ${subject}`
+          );
+        }
+      }
+    } catch {
+      setErrorMsg("Erreur réseau pendant la génération.");
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  async function handleRegenerateSingle(qId: string) {
+    setRegeneratingId(qId);
+    setErrorMsg("");
+
+    try {
+      const res = await fetch("/api/ai/generate-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subject,
+          language,
+          difficulty,
+          exerciseType,
+          instructions,
+          sourceContent,
+          singleRegenerate: true,
+          existingQuestions: questions,
+        }),
+      });
+
+      const data = await res.json();
+      if (res.ok && data.questions?.[0]) {
+        const replacement = data.questions[0];
+        setQuestions((prev) =>
+          prev.map((item) => (item.id === qId ? replacement : item))
+        );
+      } else {
+        setErrorMsg(data.error || "Impossible de régénérer cette question.");
+      }
+    } catch {
+      setErrorMsg("Erreur réseau lors de la régénération.");
+    } finally {
+      setRegeneratingId(null);
+    }
+  }
+
+  function updateQuestion(id: string, patch: Partial<QuestionItem>) {
+    setQuestions((prev) =>
+      prev.map((q) => (q.id === id ? { ...q, ...patch } : q))
+    );
+  }
+
+  function updateOption(qId: string, optIndex: number, newValue: string) {
+    setQuestions((prev) =>
+      prev.map((q) => {
+        if (q.id !== qId) return q;
+        const oldVal = q.options[optIndex];
+        const nextOptions = [...q.options];
+        nextOptions[optIndex] = newValue;
+        const nextCorrect = q.correctAnswers.map((c) =>
+          c === oldVal ? newValue : c
+        );
+        return { ...q, options: nextOptions, correctAnswers: nextCorrect };
+      })
+    );
+  }
+
+  function toggleCorrectOption(qId: string, optionValue: string) {
+    setQuestions((prev) =>
+      prev.map((q) => {
+        if (q.id !== qId) return q;
+        if (q.type === "QCM_UNIQUE" || q.type === "VRAI_FAUX") {
+          return { ...q, correctAnswers: [optionValue] };
+        }
+        const exists = q.correctAnswers.includes(optionValue);
+        return {
+          ...q,
+          correctAnswers: exists
+            ? q.correctAnswers.filter((c) => c !== optionValue)
+            : [...q.correctAnswers, optionValue],
+        };
+      })
+    );
+  }
+
+  function addManualQuestion() {
+    const newQ: QuestionItem = {
+      id: `manual_${Date.now()}`,
+      type: "QCM_UNIQUE",
+      prompt: "Nouvelle question...",
+      options: ["Choix A", "Choix B", "Choix C", "Choix D"],
+      correctAnswers: ["Choix A"],
+      explanation: "Explication pédagogique...",
+      points: 2,
+    };
+    setQuestions((prev) => [...prev, newQ]);
+  }
+
+  async function handlePublish() {
+    if (!title.trim() || !subject.trim()) {
+      setErrorMsg("Le titre et la matière sont obligatoires.");
+      return;
+    }
+    if (questions.length === 0) {
+      setErrorMsg("Générez ou ajoutez au moins une question avant de publier.");
+      return;
+    }
+
+    setPublishing(true);
+    setErrorMsg("");
+
+    try {
+      const res = await fetch("/api/assessments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode,
+          title,
+          subject,
+          language,
+          difficulty,
+          exerciseType,
+          instructions,
+          sourceContent,
+          targetType,
+          targetIds: selectedTargets,
+          gradingMode,
+          coefficient: isExam ? coefficient : 1,
+          timerMode,
+          timerValue,
+          resultRelease,
+          questions,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.error || "Erreur lors de la publication");
+        setPublishing(false);
+        return;
+      }
+
+      setSessions((prev) => [{ ...data.assessment, submissions_count: 0 }, ...prev]);
+      resetStudio();
+      setStudioOpen(false);
+      router.refresh();
+    } catch {
+      setErrorMsg("Erreur réseau lors de la publication.");
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  async function handleReleaseResults(id: string) {
+    const res = await fetch("/api/assessments", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, resultRelease: "IMMEDIATE" }),
+    });
+
+    if (res.ok) {
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === id ? { ...s, result_release: "IMMEDIATE" } : s
+        )
+      );
+    }
+  }
+
+  async function handleDeleteSession(id: string) {
+    const res = await fetch(`/api/assessments?id=${id}`, { method: "DELETE" });
+    if (res.ok) {
+      setSessions((prev) => prev.filter((s) => s.id !== id));
+    }
+  }
+
+  // =========================================================================
+  // VUE 1 : LISTE DES SESSIONS (ENTRAÎNEMENT OU EXAMEN)
+  // =========================================================================
+  if (!studioOpen) {
+    return (
+      <div className="space-y-8">
+
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-bold text-[#143628]">
+              {isExam ? "Sessions d'examen" : "Sessions d'entraînement"}
+            </h1>
+            <p className="text-sm text-[#5C7469] mt-1">
+              {isExam
+                ? "Évaluations officielles à tentative unique, sauvegarde anti-coupure et synchronisation directe avec le bulletin."
+                : "Créez des exercices interactifs ancrés sur vos cours et testez le rendu élève en un clic."}
+            </p>
+          </div>
+
+          <button
+            onClick={() => {
+              resetStudio();
+              setStudioOpen(true);
+            }}
+            className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-sm font-semibold shadow-lg shadow-[#143628]/20 transition cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{isExam ? "Nouvel examen" : "Nouvelle session"}</span>
+          </button>
+        </div>
+
+        {isExam && (
+          <div className="p-4 rounded-2xl bg-[#E6F2EC] border border-[#C6E0D3] flex flex-wrap items-center gap-4 text-xs text-[#143628]">
+            <div className="flex items-center gap-2 font-bold">
+              <ShieldCheck className="w-4 h-4 text-[#2D6A4F]" />
+              <span>Mode Examen sécurisé :</span>
+            </div>
+            <span>• Tentative unique par élève</span>
+            <span>• Sauvegarde automatique en cas de coupure internet</span>
+            <span>• Inscription automatique dans « Mes notes »</span>
+          </div>
+        )}
+
+        {sessions.length === 0 ? (
+          <div className="bg-white rounded-3xl border border-dashed border-[#DFD8C8] p-12 text-center">
+            <div className="w-14 h-14 rounded-2xl bg-[#E6F2EC] text-[#143628] flex items-center justify-center mx-auto mb-4">
+              {isExam ? (
+                <ShieldCheck className="w-7 h-7" />
+              ) : (
+                <GraduationCap className="w-7 h-7" />
+              )}
+            </div>
+            <h2 className="text-lg font-bold text-[#143628]">
+              {isExam
+                ? "Aucune session d'examen programmée"
+                : "Aucune session d'entraînement créée"}
+            </h2>
+            <p className="text-sm text-[#5C7469] max-w-md mx-auto mt-1 mb-6">
+              {isExam
+                ? "Créez votre premier examen noté. Dès qu'un élève valide sa copie, sa note s'ajoute automatiquement à son bulletin."
+                : "Cliquez sur « Nouvelle session » pour générer des QCM, textes à trous ou exercices mixtes directement depuis votre cours."}
+            </p>
+            <button
+              onClick={() => setStudioOpen(true)}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#143628] text-white text-sm font-semibold hover:bg-[#1E4D3B] transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Lancer le studio</span>
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+            {sessions.map((item) => (
+              <motion.div
+                key={item.id}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="bg-white rounded-2xl border border-[#E5DFD0] p-5 shadow-xs hover:shadow-md transition flex flex-col justify-between"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-3">
+                    <span className="px-2.5 py-1 rounded-lg bg-[#E6F2EC] text-[#143628] text-xs font-bold">
+                      {item.subject}
+                    </span>
+                    <span className="text-xs font-medium text-[#6B8277]">
+                      {isExam
+                        ? `Coeff. ${item.coefficient || 1}`
+                        : item.difficulty}
+                    </span>
+                  </div>
+
+                  <h3 className="text-lg font-bold text-[#143628] line-clamp-1">
+                    {item.title}
+                  </h3>
+
+                  <div className="mt-4 flex flex-wrap gap-2 text-xs text-[#4A6358]">
+                    <span className="px-2.5 py-1 rounded-md bg-[#F7F4EB]">
+                      {item.questions?.length || 0} questions
+                    </span>
+                    <span className="px-2.5 py-1 rounded-md bg-[#F7F4EB]">
+                      Barème :{" "}
+                      {item.grading_mode === "PER_QUESTION"
+                        ? "Par question"
+                        : `/${item.grading_mode}`}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-md bg-[#F7F4EB]">
+                      {item.timer_mode === "NONE"
+                        ? "Sans chrono"
+                        : item.timer_mode === "GLOBAL"
+                        ? `${item.timer_value} min`
+                        : `${item.timer_value}s / quest.`}
+                    </span>
+{isExam && (
+                      <Link
+                        href={`/admin/examens/${item.id}/copies`}
+                        className="px-2.5 py-1 rounded-md bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] font-semibold underline underline-offset-2 transition"
+                      >
+                        {item.submissions_count || 0} copie(s) • Corriger
+                      </Link>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mt-5 pt-4 border-t border-[#EFECE2] flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-[#6B8277]">
+                    {item.target_ids?.length || 0}{" "}
+                    {item.target_type === "CLASSES" ? "classe(s)" : "élève(s)"}
+                  </span>
+
+                  <div className="flex items-center gap-2">
+                    {isExam && item.result_release === "DEFERRED" && (
+                      <button
+                        onClick={() => handleReleaseResults(item.id)}
+                        title="Publier les notes et corrigés aux élèves"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-semibold transition cursor-pointer"
+                      >
+                        <Unlock className="w-3.5 h-3.5" />
+                        <span>Publier notes</span>
+                      </button>
+                    )}
+
+                    <Link
+                      href={`/admin/entrainements/preview/${item.id}`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] text-xs font-semibold transition"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Tester</span>
+                    </Link>
+
+                    <button
+                      onClick={() => handleDeleteSession(item.id)}
+                      title="Supprimer"
+                      className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 transition cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </motion.div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // VUE 2 : STUDIO DE CRÉATION & ÉDITION JSON 100% NUMÉRIQUE
+  // =========================================================================
+  return (
+    <div className="space-y-6 pb-16">
+      <div className="flex flex-wrap items-center justify-between gap-4 bg-white p-4 sm:p-5 rounded-2xl border border-[#E5DFD0] shadow-xs">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => setStudioOpen(false)}
+            className="p-2 rounded-xl bg-[#F7F4EB] hover:bg-[#E5DFD0] text-[#143628] transition cursor-pointer"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <div>
+            <h1 className="text-xl font-bold text-[#143628]">
+              {isExam
+                ? "Studio de création — Examen officiel"
+                : "Studio de création — Entraînement"}
+            </h1>
+            <p className="text-xs text-[#5C7469]">
+              {isExam
+                ? "Tentative unique • Sauvegarde auto • Synchronisation bulletin automatique"
+                : "Paramétrez, générez sur votre cours, éditez chaque question et publiez."}
+            </p>
+          </div>
+        </div>
+
+        {questions.length > 0 && (
+          <button
+            onClick={handlePublish}
+            disabled={publishing}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-sm font-semibold shadow-md transition cursor-pointer disabled:opacity-50"
+          >
+            <Send className="w-4 h-4" />
+            <span>
+              {publishing
+                ? "Publication..."
+                : isExam
+                ? "Publier l'examen"
+                : "Publier la session"}
+            </span>
+          </button>
+        )}
+      </div>
+
+      {errorMsg && (
+        <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-2.5">
+          <AlertCircle className="w-5 h-5 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* COLONNE GAUCHE */}
+        <div className="lg:col-span-7 space-y-6">
+          <div className="bg-white rounded-2xl border border-[#E5DFD0] p-6 space-y-5 shadow-xs">
+            <h2 className="text-base font-bold text-[#143628] flex items-center gap-2">
+              <Layers className="w-4 h-4 text-[#2D6A4F]" />
+              1. Paramètres pédagogiques & Format
+            </h2>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
+                  {isExam ? "Titre de l'examen" : "Titre de la session"}
+                </label>
+                <input
+                  type="text"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder={
+                    isExam
+                      ? "ex: Contrôle Bilan — Chapitre 3"
+                      : "ex: Révisions Chapitre 3 — Les Fonctions"
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
+                />
+              </div>
+
+              <div>
+  <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
+    Matière *
+  </label>
+  <SubjectSelect value={subject} onChange={setSubject} required />
+</div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
+                  Langue
+                </label>
+                <select
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
+                >
+                  {LANGUAGES.map((lang) => (
+                    <option key={lang} value={lang}>
+                      {lang}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
+                  Niveau de difficulté
+                </label>
+                <select
+                  value={difficulty}
+                  onChange={(e) => setDifficulty(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
+                >
+                  {DIFFICULTIES.map((diff) => (
+                    <option key={diff} value={diff}>
+                      {diff}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <label className="text-xs font-bold uppercase tracking-wider text-[#143628]">
+                  Type d&apos;exercice
+                </label>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-[#5C7469] font-medium">Nb questions :</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={25}
+                    value={questionCount}
+                    onChange={(e) => setQuestionCount(Number(e.target.value))}
+                    className="w-16 px-2 py-1 rounded-lg bg-[#FAF9F5] border border-[#DFD8C8] text-center font-bold"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {EXERCISE_TYPES.map((t) => {
+                  const selected = exerciseType === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setExerciseType(t.id)}
+                      className={`px-3 py-2.5 rounded-xl text-xs font-semibold border text-left transition cursor-pointer ${
+                        selected
+                          ? "bg-[#143628] text-white border-[#143628]"
+                          : "bg-[#FAF9F5] text-[#143628] border-[#DFD8C8] hover:bg-[#F1ECE0]"
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-[#E5DFD0] p-6 space-y-5 shadow-xs">
+            <h2 className="text-base font-bold text-[#143628] flex items-center gap-2">
+              <FileText className="w-4 h-4 text-[#2D6A4F]" />
+              2. Instructions & Ancrage exclusif sur le cours
+            </h2>
+
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
+                Instructions à l&apos;
+              </label>
+              <textarea
+                rows={3}
+                value={instructions}
+                onChange={(e) => setInstructions(e.target.value)}
+                placeholder="Décrivez les notions précises à évaluer, les pièges à éviter et le style des questions..."
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
+                Contenu du cours (optionnel — collez votre texte ici)
+              </label>
+              <textarea
+                rows={5}
+                value={sourceContent}
+                onChange={(e) => setSourceContent(e.target.value)}
+                placeholder="Collez ici le texte ou le résumé de votre cours. L'outil générera les questions exclusivement à partir de ce contenu..."
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* COLONNE DROITE */}
+        <div className="lg:col-span-5 space-y-6">
+          <div className="bg-white rounded-2xl border border-[#E5DFD0] p-6 space-y-5 shadow-xs">
+            <h2 className="text-base font-bold text-[#143628]">
+              3. Ciblage & Règles {isExam ? "de l'examen" : "de la session"}
+            </h2>
+
+            <div className="space-y-2.5">
+              <label className="block text-xs font-bold uppercase tracking-wider text-[#143628]">
+                Destinataires
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTargetType("CLASSES");
+                    setSelectedTargets([]);
+                  }}
+                  className={`flex items-center justify-center gap-2 py-2 rounded-xl text-xs font-semibold border cursor-pointer ${
+                    targetType === "CLASSES"
+                      ? "bg-[#143628] text-white border-[#143628]"
+                      : "bg-[#FAF9F5] text-[#143628] border-[#DFD8C8]"
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Par classe(s)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTargetType("STUDENTS");
+                    setSelectedTargets([]);
+                  }}
+                  className={`flex items-center justify-center gap-2 py-2 rounded-xl text-xs font-semibold border cursor-pointer ${
+                    targetType === "STUDENTS"
+                      ? "bg-[#143628] text-white border-[#143628]"
+                      : "bg-[#FAF9F5] text-[#143628] border-[#DFD8C8]"
+                  }`}
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  <span>Élève(s) précis</span>
+                </button>
+              </div>
+
+              <div className="max-h-36 overflow-y-auto p-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] space-y-1.5">
+                {targetType === "CLASSES" ? (
+                  classes.length === 0 ? (
+                    <p className="text-xs text-[#6B8277] text-center py-2">
+                      Aucune classe disponible. Créez-en dans « Classes & Élèves ».
+                    </p>
+                  ) : (
+                    classes.map((c) => (
+                      <label
+                        key={c.id}
+                        className="flex items-center gap-2.5 text-xs font-medium text-[#143628] cursor-pointer p-1 hover:bg-white rounded-lg"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selectedTargets.includes(c.id)}
+                          onChange={() => toggleTarget(c.id)}
+                          className="accent-[#143628]"
+                        />
+                        <span>{c.name}</span>
+                      </label>
+                    ))
+                  )
+                ) : students.length === 0 ? (
+                  <p className="text-xs text-[#6B8277] text-center py-2">
+                    Aucun élève inscrit pour le moment.
+                  </p>
+                ) : (
+                  students.map((st) => (
+                    <label
+                      key={st.id}
+                      className="flex items-center gap-2.5 text-xs font-medium text-[#143628] cursor-pointer p-1 hover:bg-white rounded-lg"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedTargets.includes(st.id)}
+                        onChange={() => toggleTarget(st.id)}
+                        className="accent-[#143628]"
+                      />
+                      <span>{st.full_name}</span>
+                    </label>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Barème + Coefficient (en mode Examen) */}
+            <div className="space-y-3">
+              <div>
+                <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
+                  <Award className="w-3.5 h-3.5 text-[#2D6A4F]" />
+                  Barème
+                </label>
+                <div className="grid grid-cols-4 gap-2">
+                  {[
+                    { id: "10", label: "/10" },
+                    { id: "20", label: "/20" },
+                    { id: "100", label: "/100" },
+                    { id: "PER_QUESTION", label: "Par quest." },
+                  ].map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => setGradingMode(b.id)}
+                      className={`py-2 rounded-xl text-xs font-semibold border cursor-pointer ${
+                        gradingMode === b.id
+                          ? "bg-[#143628] text-white border-[#143628]"
+                          : "bg-[#FAF9F5] text-[#143628] border-[#DFD8C8]"
+                      }`}
+                    >
+                      {b.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {isExam && (
+                <div className="flex items-center justify-between p-3 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8]">
+                  <span className="text-xs font-bold text-[#143628]">
+                    Coefficient dans « Mes notes » :
+                  </span>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={10}
+                    step={0.5}
+                    value={coefficient}
+                    onChange={(e) => setCoefficient(Number(e.target.value))}
+                    className="w-20 px-2.5 py-1.5 rounded-lg bg-white border border-[#DFD8C8] text-center text-sm font-bold text-[#143628]"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#143628]">
+                <Clock className="w-3.5 h-3.5 text-[#2D6A4F]" />
+                Chronomètre (optionnel)
+              </label>
+              <select
+                value={timerMode}
+                onChange={(e) =>
+                  setTimerMode(e.target.value as "NONE" | "GLOBAL" | "PER_QUESTION")
+                }
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-xs font-semibold"
+              >
+                <option value="NONE">Pas de limite de temps</option>
+                <option value="GLOBAL">Temps global pour la session (minutes)</option>
+                <option value="PER_QUESTION">Temps par question (secondes)</option>
+              </select>
+
+              {timerMode !== "NONE" && (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    value={timerValue}
+                    onChange={(e) => setTimerValue(Number(e.target.value))}
+                    className="w-24 px-3 py-2 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm font-bold"
+                  />
+                  <span className="text-xs text-[#5C7469]">
+                    {timerMode === "GLOBAL" ? "minutes au total" : "secondes par question"}
+                  </span>
+                </div>
+              )}
+            </div>
+<div>
+              <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
+                <Eye className="w-3.5 h-3.5 text-[#2D6A4F]" />
+                Affichage des résultats
+              </label>
+              <div className={`grid gap-2 ${isExam ? "grid-cols-2" : "grid-cols-1"}`}>
+                <button
+                  type="button"
+                  onClick={() => setResultRelease("IMMEDIATE")}
+                  className={`p-2.5 rounded-xl text-xs font-semibold border text-left cursor-pointer ${
+                    resultRelease === "IMMEDIATE"
+                      ? "bg-[#143628] text-white border-[#143628]"
+                      : "bg-[#FAF9F5] text-[#143628] border-[#DFD8C8]"
+                  }`}
+                >
+                  Immédiat + Explications
+                </button>
+
+                {isExam && (
+                  <button
+                    type="button"
+                    onClick={() => setResultRelease("DEFERRED")}
+                    className={`p-2.5 rounded-xl text-xs font-semibold border text-left cursor-pointer ${
+                      resultRelease === "DEFERRED"
+                        ? "bg-[#143628] text-white border-[#143628]"
+                        : "bg-[#FAF9F5] text-[#143628] border-[#DFD8C8]"
+                    }`}
+                  >
+                    Différé (après validation prof)
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleGenerateAll}
+              disabled={generating}
+              className="w-full py-3.5 rounded-xl bg-gradient-to-r from-[#143628] to-[#2D6A4F] hover:opacity-95 text-white font-bold text-sm shadow-lg shadow-[#143628]/20 flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60"
+            >
+              {generating ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <span>Génération en cours...</span>
+                </>
+              ) : (
+                <>
+                  <GraduationCap className="w-4 h-4" />
+                  <span>
+                    {isExam
+                      ? "Générer l'examen"
+                      : "Générer la session"}
+                  </span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* ÉDITEUR INTERACTIF DU JSON GÉNÉRÉ */}
+      <AnimatePresence>
+        {questions.length > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="bg-white rounded-3xl border border-[#DFD8C8] p-6 sm:p-8 shadow-sm space-y-6"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#EFECE2] pb-4">
+              <div>
+                <h2 className="text-xl font-bold text-[#143628]">
+                  Aperçu & Édition interactive ({questions.length} questions)
+                </h2>
+                <p className="text-xs text-[#5C7469]">
+                  Modifiez directement un énoncé, corrigez une réponse ou régénérez une question précise avant publication.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={addManualQuestion}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#F7F4EB] hover:bg-[#E5DFD0] text-[#143628] text-xs font-semibold transition cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Ajouter une question</span>
+              </button>
+            </div>
+
+            <div className="space-y-5">
+              {questions.map((q, index) => {
+                const isRegenerating = regeneratingId === q.id;
+                return (
+                  <div
+                    key={q.id}
+                    className="p-5 rounded-2xl bg-[#FAF9F5] border border-[#E5DFD0] space-y-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="w-7 h-7 rounded-lg bg-[#143628] text-white text-xs font-bold flex items-center justify-center">
+                          {index + 1}
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-[#E6F2EC] text-[#143628] text-xs font-bold">
+                          {q.type}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1 text-xs bg-white px-2.5 py-1 rounded-lg border border-[#DFD8C8]">
+                          <span className="text-[#5C7469]">Points :</span>
+                          <input
+                            type="number"
+                            min={0.5}
+                            step={0.5}
+                            value={q.points}
+                            onChange={(e) =>
+                              updateQuestion(q.id, {
+                                points: Number(e.target.value),
+                              })
+                            }
+                            className="w-12 font-bold text-center text-[#143628] focus:outline-none"
+                          />
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={isRegenerating}
+                          onClick={() => handleRegenerateSingle(q.id)}
+                          title="Régénérer uniquement cette question"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-[#E6F2EC] border border-[#DFD8C8] text-xs font-semibold text-[#143628] transition cursor-pointer"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${
+                              isRegenerating ? "animate-spin" : ""
+                            }`}
+                          />
+                          <span>Régénérer</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setQuestions((prev) =>
+                              prev.filter((item) => item.id !== q.id)
+                            )
+                          }
+                          title="Supprimer cette question"
+                          className="p-1.5 rounded-lg bg-white hover:bg-red-50 border border-[#DFD8C8] text-red-600 transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5C7469] mb-1">
+                        Énoncé de la question
+                      </label>
+                      <input
+                        type="text"
+                        value={q.prompt}
+                        onChange={(e) =>
+                          updateQuestion(q.id, { prompt: e.target.value })
+                        }
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#DFD8C8] text-sm font-medium text-[#143628]"
+                      />
+                    </div>
+
+                    {(q.type === "QCM_UNIQUE" ||
+                      q.type === "QCM_MULTIPLE" ||
+                      q.type === "VRAI_FAUX") && (
+                      <div className="space-y-2">
+                        <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5C7469]">
+                          Choix (cliquez sur la coche pour définir la bonne réponse)
+                        </label>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {q.options.map((opt, optIdx) => {
+                            const isCorrect = q.correctAnswers.includes(opt);
+                            return (
+                              <div
+                                key={optIdx}
+                                className={`flex items-center gap-2 p-2 rounded-xl border transition ${
+                                  isCorrect
+                                    ? "bg-[#E6F2EC] border-[#2D6A4F]"
+                                    : "bg-white border-[#DFD8C8]"
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => toggleCorrectOption(q.id, opt)}
+                                  className={`p-1 rounded-lg cursor-pointer ${
+                                    isCorrect
+                                      ? "text-[#143628]"
+                                      : "text-[#9AA8A1] hover:text-[#143628]"
+                                  }`}
+                                >
+                                  <CheckCircle2 className="w-4 h-4" />
+                                </button>
+                                <input
+                                  type="text"
+                                  value={opt}
+                                  disabled={q.type === "VRAI_FAUX"}
+                                  onChange={(e) =>
+                                    updateOption(q.id, optIdx, e.target.value)
+                                  }
+                                  className="flex-1 bg-transparent text-xs font-medium text-[#143628] focus:outline-none"
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {(q.type === "REPONSE_COURTE" ||
+                      q.type === "TEXTE_A_TROUS") && (
+                      <div>
+                        <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5C7469] mb-1">
+                          Réponse exacte attendue
+                        </label>
+                        <input
+                          type="text"
+                          value={q.correctAnswers[0] || ""}
+                          onChange={(e) =>
+                            updateQuestion(q.id, {
+                              correctAnswers: [e.target.value],
+                            })
+                          }
+                          className="w-full px-3.5 py-2 rounded-xl bg-[#E6F2EC] border border-[#2D6A4F] text-sm font-semibold text-[#143628]"
+                        />
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5C7469] mb-1">
+                        Explication pédagogique (affichée à l&apos;élève)
+                      </label>
+                      <input
+                        type="text"
+                        value={q.explanation}
+                        onChange={(e) =>
+                          updateQuestion(q.id, { explanation: e.target.value })
+                        }
+                        className="w-full px-3.5 py-2 rounded-xl bg-white border border-[#DFD8C8] text-xs text-[#4A6358]"
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="pt-4 flex justify-end">
+              <button
+                type="button"
+                onClick={handlePublish}
+                disabled={publishing}
+                className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white font-bold text-sm shadow-lg shadow-[#143628]/20 transition cursor-pointer disabled:opacity-50"
+              >
+                <Send className="w-4 h-4" />
+                <span>
+                  {publishing
+                    ? "Publication en cours..."
+                    : isExam
+                    ? "Valider et publier l'examen"
+                    : "Valider et publier aux destinataires"}
+                </span>
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

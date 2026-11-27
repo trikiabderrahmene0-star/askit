@@ -1,0 +1,1556 @@
+
+=== app/eleve/notes/page.tsx ===
+import { redirect } from "next/navigation";
+import { getSession } from "@/lib/auth";
+import { supabase } from "@/lib/supabase";
+import StudentGradesClient, {
+  StudentGradeItem,
+  StudentPublishedAverage,
+} from "@/components/StudentGradesClient";
+
+export default async function StudentNotesPage() {
+  const session = await getSession();
+  if (!session || session.role !== "ELEVE") {
+    redirect("/login");
+  }
+
+  const [{ data: gradesData }, { data: publishedData }] = await Promise.all([
+    supabase
+      .from("grades")
+      .select("*")
+      .eq("student_id", session.userId)
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("published_averages")
+      .select("*")
+      .eq("student_id", session.userId)
+      .order("published_at", { ascending: false }),
+  ]);
+
+  const formattedGrades: StudentGradeItem[] = (gradesData || []).map((g) => ({
+    id: g.id,
+    subject: g.subject || "Général",
+    title: g.title || "Évaluation",
+    score: Number(g.score),
+    max_score: Number(g.max_score) || 20,
+    coefficient: Number(g.coefficient) || 1,
+    type: g.type || "MANUAL",
+    trimester: g.trimester || null,
+    period_month: g.period_month || null,
+    comment: g.comment || null,
+    created_at: g.created_at,
+  }));
+
+  const formattedAverages: StudentPublishedAverage[] = (
+    publishedData || []
+  ).map((p) => ({
+    id: p.id,
+    period_type: p.period_type,
+    period_key: p.period_key,
+    period_label: p.period_label,
+    average_20: Number(p.average_20),
+    appreciation: p.appreciation || null,
+    published_at: p.published_at,
+  }));
+
+  return (
+    <StudentGradesClient
+      grades={formattedGrades}
+      publishedAverages={formattedAverages}
+    />
+  );
+}
+=== components/StudentGradesClient.tsx ===
+"use client";
+
+import { useState, useMemo } from "react";
+import { motion } from "framer-motion";
+import {
+  Award,
+  Calendar,
+  BookOpen,
+  Sparkles,
+  PenTool,
+  CheckCircle2,
+  ShieldCheck,
+  Search,
+  Filter,
+  TrendingUp,
+  Lock,
+} from "lucide-react";
+
+export interface StudentGradeItem {
+  id: string;
+  subject: string;
+  title: string;
+  score: number;
+  max_score: number;
+  coefficient: number;
+  type: string;
+  trimester: string | null;
+  period_month: string | null;
+  comment: string | null;
+  created_at: string;
+}
+
+export interface StudentPublishedAverage {
+  id: string;
+  period_type: "MONTHLY" | "TRIMESTER" | string;
+  period_key: string;
+  period_label: string;
+  average_20: number;
+  appreciation: string | null;
+  published_at: string;
+}
+
+interface StudentGradesClientProps {
+  grades: StudentGradeItem[];
+  publishedAverages: StudentPublishedAverage[];
+}
+
+const TYPE_LABELS: Record<string, string> = {
+  EXAM: "Session d'examen (Auto)",
+  DEVOIR_TABLE: "Devoir sur table",
+  INTERRO: "Interrogation écrite",
+  ORAL: "Évaluation orale",
+  TP: "Travaux pratiques / Projet",
+  MANUAL: "Devoir noté",
+};
+
+function inferMonth(g: StudentGradeItem): string {
+  if (g.period_month) return g.period_month;
+  return (g.created_at || new Date().toISOString()).slice(0, 7);
+}
+
+function inferTrimester(g: StudentGradeItem): string {
+  if (g.trimester) return g.trimester;
+  const m = Number(inferMonth(g).split("-")[1]);
+  if (m >= 9 && m <= 12) return "T1";
+  if (m >= 1 && m <= 3) return "T2";
+  return "T3";
+}
+
+function computeWeightedAverage20(list: StudentGradeItem[]): number | null {
+  if (list.length === 0) return null;
+  let weightedSum = 0;
+  let totalCoeff = 0;
+
+  for (const g of list) {
+    const max = Number(g.max_score) > 0 ? Number(g.max_score) : 20;
+    const coeff = Number(g.coefficient) > 0 ? Number(g.coefficient) : 1;
+    weightedSum += (Number(g.score) / max) * 20 * coeff;
+    totalCoeff += coeff;
+  }
+
+  if (totalCoeff === 0) return null;
+  return Math.round((weightedSum / totalCoeff) * 100) / 100;
+}
+
+function badgeColorForScore20(score20: number) {
+  if (score20 >= 14) {
+    return "bg-emerald-50 text-emerald-800 border border-emerald-200";
+  }
+  if (score20 >= 10) {
+    return "bg-amber-50 text-amber-900 border border-amber-200";
+  }
+  return "bg-red-50 text-red-700 border border-red-200";
+}
+
+export default function StudentGradesClient({
+  grades,
+  publishedAverages,
+}: StudentGradesClientProps) {
+  const [selectedSubject, setSelectedSubject] = useState<string>("ALL");
+  const [selectedSource, setSelectedSource] = useState<
+    "ALL" | "EXAM" | "MANUAL"
+  >("ALL");
+  const [selectedTrimester, setSelectedTrimester] = useState<string>("ALL");
+  const [searchQuery, setSearchQuery] = useState("");
+
+  // Séparation des moyennes publiées : Mensuelles vs Trimestrielles
+  const monthlyAverages = useMemo(
+    () =>
+      publishedAverages
+        .filter((p) => p.period_type === "MONTHLY")
+        .sort((a, b) => b.period_key.localeCompare(a.period_key)),
+    [publishedAverages]
+  );
+
+  const trimesterAverages = useMemo(
+    () =>
+      publishedAverages
+        .filter((p) => p.period_type === "TRIMESTER")
+        .sort((a, b) => b.period_key.localeCompare(a.period_key)),
+    [publishedAverages]
+  );
+
+  // Moyenne générale indicative calculée sur toutes les notes
+  const globalIndicativeAverage = useMemo(
+    () => computeWeightedAverage20(grades),
+    [grades]
+  );
+
+  // Matières distinctes et moyenne par matière
+  const subjectSummaries = useMemo(() => {
+    const map = new Map<string, StudentGradeItem[]>();
+    for (const g of grades) {
+      const subj = g.subject?.trim() || "Général";
+      const arr = map.get(subj) || [];
+      arr.push(g);
+      map.set(subj, arr);
+    }
+
+    return Array.from(map.entries()).map(([subject, items]) => ({
+      subject,
+      count: items.length,
+      average20: computeWeightedAverage20(items),
+    }));
+  }, [grades]);
+
+  // Filtrage du tableau des notes
+  const filteredGrades = useMemo(() => {
+    return grades.filter((g) => {
+      if (selectedSubject !== "ALL" && g.subject !== selectedSubject) {
+        return false;
+      }
+      if (selectedSource === "EXAM" && g.type !== "EXAM") {
+        return false;
+      }
+      if (selectedSource === "MANUAL" && g.type === "EXAM") {
+        return false;
+      }
+      if (
+        selectedTrimester !== "ALL" &&
+        inferTrimester(g) !== selectedTrimester
+      ) {
+        return false;
+      }
+      const q = searchQuery.toLowerCase().trim();
+      if (q) {
+        const matchTitle = g.title.toLowerCase().includes(q);
+        const matchSubj = g.subject.toLowerCase().includes(q);
+        const matchComment = (g.comment || "").toLowerCase().includes(q);
+        if (!matchTitle && !matchSubj && !matchComment) return false;
+      }
+      return true;
+    });
+  }, [
+    grades,
+    selectedSubject,
+    selectedSource,
+    selectedTrimester,
+    searchQuery,
+  ]);
+
+  const latestMonthly = monthlyAverages[0] || null;
+  const latestTrimester = trimesterAverages[0] || null;
+
+  return (
+    <div className="space-y-8 pb-12">
+      {/* En-tête */}
+      <div>
+        <h1 className="text-2xl sm:text-3xl font-bold text-[#143628]">
+          Mes notes & Bulletins
+        </h1>
+        <p className="text-sm text-[#5C7469] mt-1">
+          Retrouve l&apos;ensemble de tes résultats d&apos;examens, tes devoirs notés et tes moyennes officielles après délibération.
+        </p>
+      </div>
+
+      {/* =====================================================================
+          CARTES DE SYNTHÈSE (INDICATIVE + DERNIÈRES MOYENNES PUBLIÉES)
+         ===================================================================== */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        {/* Carte 1 : Moyenne générale indicative */}
+        <div className="bg-white rounded-3xl border border-[#E5DFD0] p-5 shadow-xs flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#5C7469]">
+              Moyenne générale (en cours)
+            </span>
+            <div className="w-9 h-9 rounded-xl bg-[#E6F2EC] text-[#143628] flex items-center justify-center">
+              <TrendingUp className="w-4 h-4" />
+            </div>
+          </div>
+
+          <div>
+            <p className="text-3xl font-extrabold text-[#143628]">
+              {globalIndicativeAverage !== null
+                ? `${globalIndicativeAverage.toFixed(2)} / 20`
+                : "— / 20"}
+            </p>
+            <p className="text-xs text-[#6B8277] mt-1">
+              Calculée sur {grades.length} note{grades.length > 1 ? "s" : ""}{" "}
+              pondérée{grades.length > 1 ? "s" : ""}
+            </p>
+          </div>
+        </div>
+
+        {/* Carte 2 : Dernière moyenne mensuelle publiée */}
+        <div className="bg-white rounded-3xl border border-[#E5DFD0] p-5 shadow-xs flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#5C7469]">
+              Moyenne mensuelle publiée
+            </span>
+            <div className="w-9 h-9 rounded-xl bg-[#E6F2EC] text-[#2D6A4F] flex items-center justify-center">
+              <ShieldCheck className="w-4 h-4" />
+            </div>
+          </div>
+
+          <div>
+            <p className="text-3xl font-extrabold text-[#143628]">
+              {latestMonthly
+                ? `${Number(latestMonthly.average_20).toFixed(2)} / 20`
+                : "En attente"}
+            </p>
+            <p className="text-xs text-[#6B8277] mt-1">
+              {latestMonthly
+                ? `Période : ${latestMonthly.period_label}`
+                : "Non encore finalisée par le professeur"}
+            </p>
+          </div>
+        </div>
+
+        {/* Carte 3 : Dernière moyenne trimestrielle délibérée */}
+        <div className="bg-[#143628] text-white rounded-3xl p-5 shadow-md flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#A7D7C5]">
+              Moyenne trimestrielle (Bulletin)
+            </span>
+            <div className="w-9 h-9 rounded-xl bg-white/10 text-[#A7D7C5] flex items-center justify-center">
+              <Award className="w-4 h-4" />
+            </div>
+          </div>
+
+          <div>
+            <p className="text-3xl font-extrabold text-white">
+              {latestTrimester
+                ? `${Number(latestTrimester.average_20).toFixed(2)} / 20`
+                : "En attente"}
+            </p>
+            <p className="text-xs text-[#A7D7C5] mt-1">
+              {latestTrimester
+                ? `${latestTrimester.period_label} • Délibérée`
+                : "Affichée dès la délibération du trimestre"}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* =====================================================================
+          SECTION DISTINCTE : MOYENNES MENSUELLES & TRIMESTRIELLES PUBLIÉES
+         ===================================================================== */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Colonne A : Moyennes Mensuelles */}
+        <section className="bg-white rounded-3xl border border-[#E5DFD0] p-6 shadow-xs space-y-4">
+          <div className="flex items-center justify-between border-b border-[#EFECE2] pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-[#E6F2EC] text-[#143628] flex items-center justify-center">
+                <Calendar className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-base sm:text-lg font-bold text-[#143628]">
+                  Moyennes mensuelles
+                </h2>
+                <p className="text-xs text-[#5C7469]">
+                  Bilans mensuels finalisés par ton professeur
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {monthlyAverages.length === 0 ? (
+            <div className="p-6 rounded-2xl bg-[#FAF9F5] border border-dashed border-[#DFD8C8] text-center space-y-1.5">
+              <Lock className="w-5 h-5 text-[#9AA8A1] mx-auto" />
+              <p className="text-xs font-bold text-[#143628]">
+                Aucune moyenne mensuelle publiée
+              </p>
+              <p className="text-[11px] text-[#6B8277]">
+                Ta moyenne mensuelle apparaîtra ici dès que le professeur l&apos;aura finalisée.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {monthlyAverages.map((m) => (
+                <div
+                  key={m.id}
+                  className="p-4 rounded-2xl bg-[#FAF9F5] border border-[#E5DFD0] flex flex-col gap-2"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#2D6A4F]">
+                        <ShieldCheck className="w-3 h-3" />
+                        Finalisée
+                      </span>
+                      <h3 className="text-sm font-bold text-[#143628]">
+                        {m.period_label}
+                      </h3>
+                    </div>
+
+                    <span
+                      className={`px-3.5 py-1.5 rounded-xl text-base font-extrabold ${badgeColorForScore20(
+                        Number(m.average_20)
+                      )}`}
+                    >
+                      {Number(m.average_20).toFixed(2)} / 20
+                    </span>
+                  </div>
+
+                  {m.appreciation && (
+                    <p className="text-xs text-[#4A6358] bg-white p-2.5 rounded-xl border border-[#EFECE2] italic">
+                      « {m.appreciation} »
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Colonne B : Moyennes Trimestrielles (Délibération) */}
+        <section className="bg-white rounded-3xl border border-[#E5DFD0] p-6 shadow-xs space-y-4">
+          <div className="flex items-center justify-between border-b border-[#EFECE2] pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-900 flex items-center justify-center">
+                <Award className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-base sm:text-lg font-bold text-[#143628]">
+                  Moyennes trimestrielles (Délibération)
+                </h2>
+                <p className="text-xs text-[#5C7469]">
+                  Résultats officiels arrêtés en fin de trimestre
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {trimesterAverages.length === 0 ? (
+            <div className="p-6 rounded-2xl bg-[#FAF9F5] border border-dashed border-[#DFD8C8] text-center space-y-1.5">
+              <Lock className="w-5 h-5 text-[#9AA8A1] mx-auto" />
+              <p className="text-xs font-bold text-[#143628]">
+                Aucune moyenne trimestrielle délibérée
+              </p>
+              <p className="text-[11px] text-[#6B8277]">
+                Les moyennes trimestrielles et appréciations du bulletin s&apos;affichent dès leur publication officielle.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {trimesterAverages.map((t) => (
+                <div
+                  key={t.id}
+                  className="p-4 rounded-2xl bg-amber-50/50 border border-amber-200 flex flex-col gap-2"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold">
+                        <CheckCircle2 className="w-3 h-3" />
+                        Délibérée & Publiée
+                      </span>
+                      <h3 className="text-sm font-bold text-[#143628] mt-1">
+                        {t.period_label}
+                      </h3>
+                    </div>
+
+                    <span
+                      className={`px-4 py-1.5 rounded-xl text-base font-extrabold ${badgeColorForScore20(
+                        Number(t.average_20)
+                      )}`}
+                    >
+                      {Number(t.average_20).toFixed(2)} / 20
+                    </span>
+                  </div>
+
+                  {t.appreciation && (
+                    <p className="text-xs text-[#143628] bg-white p-3 rounded-xl border border-amber-200/70 italic">
+                      Appréciation : « {t.appreciation} »
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* =====================================================================
+          MOYENNES PAR MATIÈRE (ACCÈS RAPIDE)
+         ===================================================================== */}
+      {subjectSummaries.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-[#5C7469]">
+            Mes moyennes par matière (cliquer pour filtrer)
+          </h2>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {subjectSummaries.map((sub) => {
+              const active = selectedSubject === sub.subject;
+              return (
+                <button
+                  key={sub.subject}
+                  type="button"
+                  onClick={() =>
+                    setSelectedSubject(active ? "ALL" : sub.subject)
+                  }
+                  className={`p-4 rounded-2xl border text-left transition cursor-pointer flex items-center justify-between gap-3 ${
+                    active
+                      ? "bg-[#143628] border-[#143628] text-white shadow-sm"
+                      : "bg-white border-[#E5DFD0] text-[#143628] hover:border-[#2D6A4F]"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <p className="font-bold text-sm truncate">{sub.subject}</p>
+                    <p
+                      className={`text-[11px] ${
+                        active ? "text-white/75" : "text-[#6B8277]"
+                      }`}
+                    >
+                      {sub.count} note{sub.count > 1 ? "s" : ""}
+                    </p>
+                  </div>
+
+                  <span
+                    className={`px-2.5 py-1 rounded-xl text-xs font-extrabold shrink-0 ${
+                      active
+                        ? "bg-white/15 text-white"
+                        : "bg-[#E6F2EC] text-[#143628]"
+                    }`}
+                  >
+                    {sub.average20 !== null
+                      ? `${sub.average20.toFixed(2)}/20`
+                      : "—"}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* =====================================================================
+          TABLEAU CLAIR DES NOTES (EXAMENS AUTOMATIQUES & NOTES MANUELLES)
+         ===================================================================== */}
+      <section className="bg-white rounded-3xl border border-[#E5DFD0] shadow-xs overflow-hidden">
+        {/* Barre de filtres du tableau */}
+        <div className="p-5 border-b border-[#EFECE2] space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-[#143628]">
+                Relevé détaillé des notes ({filteredGrades.length})
+              </h2>
+              <p className="text-xs text-[#5C7469]">
+                Notes automatiques issues des sessions d&apos;examen et évaluations manuelles saisies par le professeur.
+              </p>
+            </div>
+
+            {/* Filtre par source : Toutes / Examens Auto / Notes Manuelles */}
+            <div className="flex bg-[#F7F4EB] p-1 rounded-xl w-fit">
+              {[
+                { id: "ALL", label: "Toutes" },
+                { id: "EXAM", label: "Examens (Auto)" },
+                { id: "MANUAL", label: "Devoirs & Oraux" },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() =>
+                    setSelectedSource(tab.id as "ALL" | "EXAM" | "MANUAL")
+                  }
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    selectedSource === tab.id
+                      ? "bg-[#143628] text-white"
+                      : "text-[#5C7469] hover:text-[#143628]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#6B8277] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Rechercher un devoir, un examen..."
+                className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-xs sm:text-sm text-[#143628]"
+              />
+            </div>
+
+            <div className="relative">
+              <BookOpen className="w-3.5 h-3.5 text-[#6B8277] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <select
+                value={selectedSubject}
+                onChange={(e) => setSelectedSubject(e.target.value)}
+                className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-xs sm:text-sm font-semibold text-[#143628]"
+              >
+                <option value="ALL">Toutes les matières</option>
+                {subjectSummaries.map((s) => (
+                  <option key={s.subject} value={s.subject}>
+                    {s.subject}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="relative">
+              <Filter className="w-3.5 h-3.5 text-[#6B8277] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <select
+                value={selectedTrimester}
+                onChange={(e) => setSelectedTrimester(e.target.value)}
+                className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-xs sm:text-sm font-semibold text-[#143628]"
+              >
+                <option value="ALL">Tous les trimestres</option>
+                <option value="T1">Trimestre 1 (T1)</option>
+                <option value="T2">Trimestre 2 (T2)</option>
+                <option value="T3">Trimestre 3 (T3)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* Tableau des résultats */}
+        {filteredGrades.length === 0 ? (
+          <div className="p-12 text-center space-y-2">
+            <Award className="w-8 h-8 text-[#9AA8A1] mx-auto" />
+            <p className="text-sm font-bold text-[#143628]">
+              Aucune note à afficher
+            </p>
+            <p className="text-xs text-[#6B8277]">
+              {grades.length === 0
+                ? "Tes notes d'examens et de devoirs apparaîtront ici dès leur publication."
+                : "Aucune note ne correspond aux filtres sélectionnés."}
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-[#FAF9F5] border-b border-[#EFECE2] text-[11px] font-bold uppercase tracking-wider text-[#5C7469]">
+                  <th className="py-3.5 px-5">Matière & Évaluation</th>
+                  <th className="py-3.5 px-5">Source / Type</th>
+                  <th className="py-3.5 px-5 text-center">Note</th>
+                  <th className="py-3.5 px-5 text-center">Coeff.</th>
+                  <th className="py-3.5 px-5 text-right">Période & Date</th>
+                </tr>
+              </thead>
+
+              <tbody className="divide-y divide-[#EFECE2] text-sm">
+                {filteredGrades.map((g, idx) => {
+                  const isAutoExam = g.type === "EXAM";
+                  const max = Number(g.max_score) > 0 ? Number(g.max_score) : 20;
+                  const normalized20 =
+                    Math.round((Number(g.score) / max) * 20 * 100) / 100;
+
+                  return (
+                    <motion.tr
+                      key={g.id}
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      transition={{ delay: idx * 0.02 }}
+                      className="hover:bg-[#FAF9F5]/70 transition align-top"
+                    >
+                      {/* Matière + Titre + Remarque */}
+                      <td className="py-4 px-5">
+                        <span className="text-xs font-bold text-[#2D6A4F] block">
+                          {g.subject}
+                        </span>
+                        <p className="font-bold text-[#143628] mt-0.5">
+                          {g.title}
+                        </p>
+                        {g.comment && (
+                          <p className="text-xs text-[#5C7469] italic mt-1">
+                            « {g.comment} »
+                          </p>
+                        )}
+                      </td>
+
+                      {/* Badge Source (Auto vs Manuel) */}
+                      <td className="py-4 px-5">
+                        {isAutoExam ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#E6F2EC] border border-[#C6E0D3] text-[#143628] text-xs font-bold">
+                            <Sparkles className="w-3.5 h-3.5 text-[#2D6A4F]" />
+                            <span>Session d&apos;examen</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#FAF9F5] border border-[#DFD8C8] text-[#4A6358] text-xs font-semibold">
+                            <PenTool className="w-3.5 h-3.5 text-[#5C7469]" />
+                            <span>{TYPE_LABELS[g.type] || "Note manuelle"}</span>
+                          </span>
+                        )}
+                      </td>
+
+                      {/* Note + Équivalent /20 */}
+                      <td className="py-4 px-5 text-center">
+                        <span
+                          className={`inline-block px-3 py-1 rounded-xl text-sm font-extrabold ${badgeColorForScore20(
+                            normalized20
+                          )}`}
+                        >
+                          {g.score} / {g.max_score}
+                        </span>
+                        {max !== 20 && (
+                          <span className="block text-[11px] text-[#6B8277] mt-1">
+                            soit {normalized20.toFixed(2)} / 20
+                          </span>
+                        )}
+                      </td>
+
+                      {/* Coefficient */}
+                      <td className="py-4 px-5 text-center">
+                        <span className="px-2.5 py-1 rounded-lg bg-[#F7F4EB] text-xs font-bold text-[#143628]">
+                          {g.coefficient}
+                        </span>
+                      </td>
+
+                      {/* Trimestre + Date */}
+                      <td className="py-4 px-5 text-right text-xs text-[#5C7469]">
+                        <span className="font-bold text-[#143628] block">
+                          {inferTrimester(g)}
+                        </span>
+                        <span>
+                          {new Date(g.created_at).toLocaleDateString("fr-FR", {
+                            day: "2-digit",
+                            month: "short",
+                            year: "numeric",
+                          })}
+                        </span>
+                      </td>
+                    </motion.tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+=== app/eleve/examens/page.tsx ===
+import { redirect } from "next/navigation";
+import { getSession } from "@/lib/auth";
+import { supabase } from "@/lib/supabase";
+import StudentExamsClient, {
+  StudentExamItem,
+  ExamStatus,
+} from "@/components/StudentExamsClient";
+
+export default async function StudentExamsPage() {
+  const session = await getSession();
+  if (!session || session.role !== "ELEVE") {
+    redirect("/login");
+  }
+
+  const [
+    { data: studentRow },
+    { data: examsData },
+    { data: submissionsData },
+    { data: draftsData },
+  ] = await Promise.all([
+    supabase
+      .from("users")
+      .select("class_id")
+      .eq("id", session.userId)
+      .single(),
+    supabase
+      .from("assessments")
+      .select("*")
+      .eq("mode", "EXAM")
+      .eq("status", "PUBLISHED")
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("submissions")
+      .select("assessment_id, score, max_score, submitted_at")
+      .eq("student_id", session.userId),
+    supabase
+      .from("session_drafts")
+      .select("assessment_id, answers, seconds_left")
+      .eq("student_id", session.userId),
+  ]);
+
+  const classId = studentRow?.class_id || null;
+
+  // Filtrage des examens attribués à la classe de l'élève ou à lui-même
+  const assignedExams = (examsData || []).filter((exam) => {
+    const targets: string[] = Array.isArray(exam.target_ids)
+      ? exam.target_ids
+      : [];
+    if (targets.length === 0) return true;
+    if (exam.target_type === "CLASSES") {
+      return Boolean(classId && targets.includes(classId));
+    }
+    return targets.includes(session.userId);
+  });
+
+  const submissionsMap = new Map(
+    (submissionsData || []).map((s) => [s.assessment_id, s])
+  );
+  const draftsMap = new Map(
+    (draftsData || []).map((d) => [d.assessment_id, d])
+  );
+
+  const formattedExams: StudentExamItem[] = assignedExams.map((exam) => {
+    const sub = submissionsMap.get(exam.id);
+    const draft = draftsMap.get(exam.id);
+
+    let status: ExamStatus = "TODO";
+    if (sub) {
+      status = "COMPLETED";
+    } else if (draft) {
+      status = "IN_PROGRESS";
+    }
+
+    const answeredCount =
+      draft && draft.answers && typeof draft.answers === "object"
+        ? Object.values(draft.answers).filter(
+            (arr) => Array.isArray(arr) && arr.length > 0 && arr[0] !== ""
+          ).length
+        : 0;
+
+    return {
+      id: exam.id,
+      title: exam.title,
+      subject: exam.subject || "Général",
+      difficulty: exam.difficulty || "Intermédiaire",
+      grading_mode: exam.grading_mode || "20",
+      coefficient: Number(exam.coefficient) || 1,
+      timer_mode: exam.timer_mode || "NONE",
+      timer_value: Number(exam.timer_value) || 0,
+      result_release: exam.result_release || "DEFERRED",
+      due_date: exam.due_date || null,
+      questions_count: Array.isArray(exam.questions) ? exam.questions.length : 0,
+      status,
+      answered_count: answeredCount,
+      seconds_left: draft?.seconds_left ?? 0,
+      score: sub?.score ?? null,
+      max_score: sub?.max_score ?? null,
+      submitted_at: sub?.submitted_at ?? null,
+      created_at: exam.created_at,
+    };
+  });
+
+  return <StudentExamsClient exams={formattedExams} />;
+}
+=== components/StudentExamsClient.tsx ===
+"use client";
+
+import { useState, useMemo } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { motion, AnimatePresence } from "framer-motion";
+import {
+  ShieldCheck,
+  Clock,
+  CheckCircle2,
+  Play,
+  RotateCcw,
+  Calendar,
+  Award,
+  Lock,
+  AlertTriangle,
+  Search,
+  BookOpen,
+  ArrowRight,
+  X,
+  Send,
+} from "lucide-react";
+
+export type ExamStatus = "TODO" | "IN_PROGRESS" | "COMPLETED";
+import SubjectSelect from "@/components/SubjectSelect";
+
+export interface StudentExamItem {
+  id: string;
+  title: string;
+  subject: string;
+  difficulty: string;
+  grading_mode: string;
+  coefficient: number;
+  timer_mode: "NONE" | "GLOBAL" | "PER_QUESTION" | string;
+  timer_value: number;
+  result_release: "IMMEDIATE" | "DEFERRED" | string;
+  due_date: string | null;
+  questions_count: number;
+  status: ExamStatus;
+  // Si IN_PROGRESS
+  answered_count?: number;
+  seconds_left?: number;
+  // Si COMPLETED
+  score?: number | null;
+  max_score?: number | null;
+  submitted_at?: string | null;
+  created_at: string;
+}
+
+interface StudentExamsClientProps {
+  exams: StudentExamItem[];
+}
+
+function formatSeconds(sec: number) {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m} min ${s < 10 ? "0" : ""}${s} s`;
+}
+
+export default function StudentExamsClient({ exams }: StudentExamsClientProps) {
+  const router = useRouter();
+
+  const [statusFilter, setStatusFilter] = useState<"ALL" | ExamStatus>("ALL");
+  const [subjectFilter, setSubjectFilter] = useState<string>("ALL");
+  const [searchQuery, setSearchQuery] = useState("");
+
+  // Modale de confirmation avant lancement d'un examen (déclenchement chrono strict)
+  const [confirmExam, setConfirmExam] = useState<StudentExamItem | null>(null);
+
+  // Compteurs par statut
+  const counts = useMemo(() => {
+    return {
+      ALL: exams.length,
+      TODO: exams.filter((e) => e.status === "TODO").length,
+      IN_PROGRESS: exams.filter((e) => e.status === "IN_PROGRESS").length,
+      COMPLETED: exams.filter((e) => e.status === "COMPLETED").length,
+    };
+  }, [exams]);
+
+  // Liste des matières
+  const subjects = useMemo(() => {
+    const set = new Set<string>();
+    exams.forEach((e) => {
+      if (e.subject) set.add(e.subject);
+    });
+    return Array.from(set);
+  }, [exams]);
+
+  // Filtrage combiné
+  const filteredExams = useMemo(() => {
+    return exams.filter((exam) => {
+      if (statusFilter !== "ALL" && exam.status !== statusFilter) return false;
+      if (subjectFilter !== "ALL" && exam.subject !== subjectFilter) {
+        return false;
+      }
+      const q = searchQuery.toLowerCase().trim();
+      if (q) {
+        const matchTitle = exam.title.toLowerCase().includes(q);
+        const matchSubj = exam.subject.toLowerCase().includes(q);
+        if (!matchTitle && !matchSubj) return false;
+      }
+      return true;
+    });
+  }, [exams, statusFilter, subjectFilter, searchQuery]);
+
+  function handleStartConfirmed() {
+    if (!confirmExam) return;
+    const targetId = confirmExam.id;
+    setConfirmExam(null);
+    router.push(`/eleve/session/${targetId}`);
+  }
+
+  return (
+    <div className="space-y-8 pb-12">
+      {/* En-tête */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#143628]">
+            Sessions d&apos;examen
+          </h1>
+          <p className="text-sm text-[#5C7469] mt-1">
+            Évaluations officielles notées, chronométrées et synchronisées directement avec ton bulletin.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <div className="px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-900">
+            {counts.TODO + counts.IN_PROGRESS} à passer
+          </div>
+          <div className="px-3.5 py-2 rounded-xl bg-[#E6F2EC] border border-[#C6E0D3] text-xs font-bold text-[#143628]">
+            {counts.COMPLETED} terminé{counts.COMPLETED > 1 ? "s" : ""}
+          </div>
+        </div>
+      </div>
+
+      {/* Bandeau règles officielles d'examen */}
+      <div className="p-4 rounded-2xl bg-[#E6F2EC] border border-[#C6E0D3] flex flex-wrap items-center gap-4 text-xs text-[#143628]">
+        <div className="flex items-center gap-2 font-bold">
+          <ShieldCheck className="w-4 h-4 text-[#2D6A4F] shrink-0" />
+          <span>Règlement d&apos;examen :</span>
+        </div>
+        <span>• Tentative unique par session</span>
+        <span>• Chronomètre strict dès le démarrage</span>
+        <span>• Sauvegarde anti-coupure et envoi automatique à la fin du temps</span>
+      </div>
+
+      {/* =====================================================================
+          ONGLETS DE STATUT (À FAIRE / EN COURS / TERMINÉ) + FILTRES
+         ===================================================================== */}
+      <div className="bg-white rounded-3xl border border-[#E5DFD0] p-5 shadow-xs space-y-4">
+        {/* Onglets de statut */}
+        <div className="flex flex-wrap gap-2">
+          {[
+            { id: "ALL", label: "Tous", count: counts.ALL },
+            { id: "TODO", label: "À faire", count: counts.TODO },
+            { id: "IN_PROGRESS", label: "En cours", count: counts.IN_PROGRESS },
+            { id: "COMPLETED", label: "Terminé", count: counts.COMPLETED },
+          ].map((tab) => {
+            const active = statusFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStatusFilter(tab.id as "ALL" | ExamStatus)}
+                className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition cursor-pointer flex items-center gap-2 ${
+                  active
+                    ? "bg-[#143628] text-white border-[#143628] shadow-2xs"
+                    : "bg-[#FAF9F5] text-[#143628] border-[#DFD8C8] hover:bg-[#F1ECE0]"
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[11px] ${
+                    active
+                      ? "bg-white/20 text-white"
+                      : "bg-white text-[#5C7469] border border-[#DFD8C8]"
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Recherche + Filtre Matière */}
+        <div className="pt-3 border-t border-[#EFECE2] grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="sm:col-span-2 relative">
+            <Search className="w-4 h-4 text-[#6B8277] absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Rechercher un examen par titre ou matière..."
+              className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-xs sm:text-sm text-[#143628] focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
+            />
+          </div>
+
+          <div className="relative">
+            <BookOpen className="w-3.5 h-3.5 text-[#6B8277] absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <select
+              value={subjectFilter}
+              onChange={(e) => setSubjectFilter(e.target.value)}
+              className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-xs sm:text-sm font-semibold text-[#143628]"
+            >
+              <option value="ALL">Toutes les matières</option>
+              {subjects.map((subj) => (
+                <option key={subj} value={subj}>
+                  {subj}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* =====================================================================
+          LISTE DES EXAMENS
+         ===================================================================== */}
+      {filteredExams.length === 0 ? (
+        <div className="bg-white rounded-3xl border border-dashed border-[#DFD8C8] p-12 text-center space-y-3">
+          <div className="w-14 h-14 rounded-2xl bg-[#E6F2EC] text-[#143628] flex items-center justify-center mx-auto">
+            <ShieldCheck className="w-7 h-7" />
+          </div>
+          <h2 className="text-lg font-bold text-[#143628]">
+            Aucune session d&apos;examen dans cette catégorie
+          </h2>
+          <p className="text-sm text-[#5C7469] max-w-md mx-auto">
+            {exams.length === 0
+              ? "Ton professeur n'a pas encore programmé d'examen pour ta classe."
+              : "Aucun examen ne correspond aux filtres sélectionnés."}
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+          {filteredExams.map((exam, idx) => {
+            const isTodo = exam.status === "TODO";
+            const isInProgress = exam.status === "IN_PROGRESS";
+            const isCompleted = exam.status === "COMPLETED";
+
+            return (
+              <motion.div
+                key={exam.id}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: idx * 0.03 }}
+                className={`bg-white rounded-2xl border p-5 shadow-xs flex flex-col justify-between gap-5 transition ${
+                  isInProgress
+                    ? "border-blue-300 ring-1 ring-blue-100"
+                    : isTodo
+                    ? "border-[#E5DFD0] hover:border-[#2D6A4F] hover:shadow-md"
+                    : "border-emerald-200 bg-white/95"
+                }`}
+              >
+                <div className="space-y-3">
+                  {/* Matière + Badge Statut */}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="px-2.5 py-1 rounded-lg bg-[#E6F2EC] text-[#143628] text-xs font-bold">
+                      {exam.subject}
+                    </span>
+
+                    {isTodo && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 text-[11px] font-bold">
+                        <AlertTriangle className="w-3 h-3" />
+                        <span>À faire</span>
+                      </span>
+                    )}
+
+                    {isInProgress && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-100 text-blue-800 text-[11px] font-bold">
+                        <RotateCcw className="w-3 h-3" />
+                        <span>En cours</span>
+                      </span>
+                    )}
+
+                    {isCompleted && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-bold">
+                        <CheckCircle2 className="w-3 h-3" />
+                        <span>Terminé</span>
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Titre */}
+                  <h2 className="text-lg font-bold text-[#143628] line-clamp-2">
+                    {exam.title}
+                  </h2>
+
+                  {/* Métadonnées examen */}
+                  <div className="flex flex-wrap gap-2 text-xs text-[#4A6358]">
+                    <span className="px-2.5 py-1 rounded-md bg-[#FAF9F5] border border-[#EFECE2] font-semibold">
+                      Coeff. {exam.coefficient}
+                    </span>
+
+                    <span className="px-2.5 py-1 rounded-md bg-[#FAF9F5] border border-[#EFECE2]">
+                      {exam.questions_count} question(s)
+                    </span>
+
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#FAF9F5] border border-[#EFECE2]">
+                      <Clock className="w-3 h-3 text-[#2D6A4F]" />
+                      {exam.timer_mode === "NONE"
+                        ? "Sans limite"
+                        : exam.timer_mode === "GLOBAL"
+                        ? `${exam.timer_value} min strict`
+                        : `${exam.timer_value}s / quest.`}
+                    </span>
+                  </div>
+
+                  {/* Date limite ou suivi d'avancement / résultat */}
+                  {isTodo && (
+                    <div className="p-3 rounded-xl bg-[#FAF9F5] border border-[#EFECE2] text-xs text-[#5C7469] flex items-center gap-2">
+                      <Calendar className="w-4 h-4 text-amber-700 shrink-0" />
+                      <span>
+                        Date limite :{" "}
+                        <strong className="text-[#143628]">
+                          {exam.due_date
+                            ? new Date(exam.due_date).toLocaleDateString(
+                                "fr-FR",
+                                {
+                                  day: "2-digit",
+                                  month: "short",
+                                  year: "numeric",
+                                }
+                              )
+                            : "Dès que possible"}
+                        </strong>
+                      </span>
+                    </div>
+                  )}
+
+                  {isInProgress && (
+                    <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-900 space-y-1">
+                      <p className="font-bold">
+                        Copie sauvegardée automatiquement
+                      </p>
+                      <p className="text-[11px]">
+                        Progression : {exam.answered_count || 0} /{" "}
+                        {exam.questions_count} question(s) répondue(s)
+                        {exam.seconds_left && exam.seconds_left > 0
+                          ? ` • Temps restant : ${formatSeconds(
+                              exam.seconds_left
+                            )}`
+                          : ""}
+                      </p>
+                    </div>
+                  )}
+
+                  {isCompleted && (
+                    <div className="p-3 rounded-xl bg-[#FAF9F5] border border-[#E5DFD0] flex items-center justify-between text-xs">
+                      {exam.result_release === "IMMEDIATE" &&
+                      exam.score !== null &&
+                      exam.score !== undefined ? (
+                        <>
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-[#2D6A4F]">
+                            <Award className="w-4 h-4" />
+                            <span>Note bulletin</span>
+                          </span>
+                          <span className="text-sm font-extrabold text-[#143628]">
+                            {exam.score} / {exam.max_score}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 text-amber-800 font-semibold">
+                          <Lock className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            Copie transmise — note en attente de publication
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Bouton d'action selon statut */}
+                {isTodo && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmExam(exam)}
+                    className="w-full py-3 px-4 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-xs sm:text-sm font-bold shadow-sm shadow-[#143628]/20 flex items-center justify-center gap-2 transition cursor-pointer"
+                  >
+                    <Play className="w-4 h-4" />
+                    <span>Démarrer l&apos;examen</span>
+                  </button>
+                )}
+
+                {isInProgress && (
+                  <Link
+                    href={`/eleve/session/${exam.id}`}
+                    className="w-full py-3 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-bold shadow-sm flex items-center justify-center gap-2 transition"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>Reprendre ma copie</span>
+                  </Link>
+                )}
+
+                {isCompleted && (
+                  <Link
+                    href={`/eleve/session/${exam.id}`}
+                    className="w-full py-2.5 px-4 rounded-xl bg-[#FAF9F5] hover:bg-[#E6F2EC] border border-[#DFD8C8] text-[#143628] text-xs font-bold flex items-center justify-center gap-1.5 transition"
+                  >
+                    <span>Consulter le récapitulatif</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
+                )}
+              </motion.div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODALE DE CONFIRMATION AVANT DÉCLENCHEMENT DU CHRONOMÈTRE STRICT
+         ===================================================================== */}
+      <AnimatePresence>
+        {confirmExam && (
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-white rounded-3xl border border-[#DFD8C8] max-w-lg w-full shadow-2xl overflow-hidden"
+            >
+              <div className="p-5 sm:p-6 border-b border-[#EFECE2] flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center">
+                    <AlertTriangle className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base sm:text-lg font-bold text-[#143628]">
+                      Prêt à démarrer l&apos;examen ?
+                    </h3>
+                    <p className="text-xs text-[#5C7469]">
+                      {confirmExam.subject} • Coeff. {confirmExam.coefficient}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setConfirmExam(null)}
+                  className="p-2 rounded-xl text-[#6B8277] hover:bg-[#F7F4EB] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4 text-sm text-[#143628]">
+                <p className="font-bold text-base">{confirmExam.title}</p>
+
+                <div className="p-4 rounded-2xl bg-[#FAF9F5] border border-[#E5DFD0] space-y-2 text-xs text-[#4A6358]">
+                  <p className="flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-[#2D6A4F] shrink-0" />
+                    <span>
+                      <strong>Chronomètre strict :</strong>{" "}
+                      {confirmExam.timer_mode === "NONE"
+                        ? "Pas de limite de temps sur cette épreuve."
+                        : confirmExam.timer_mode === "GLOBAL"
+                        ? `Le compte à rebours de ${confirmExam.timer_value} minutes démarre immédiatement.`
+                        : `Chaque question est limitée à ${confirmExam.timer_value} secondes.`}
+                    </span>
+                  </p>
+
+                  <p className="flex items-center gap-2">
+                    <Send className="w-4 h-4 text-[#2D6A4F] shrink-0" />
+                    <span>
+                      <strong>Soumission automatique :</strong> À la fin du temps imparti, ta copie est envoyée automatiquement au professeur et ta note est enregistrée.
+                    </span>
+                  </p>
+
+                  <p className="flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-[#2D6A4F] shrink-0" />
+                    <span>
+                      <strong>Tentative unique :</strong> Tu ne pourras pas repasser cet examen une fois validé.
+                    </span>
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-5 border-t border-[#EFECE2] bg-[#FAF9F5] flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setConfirmExam(null)}
+                  className="px-4 py-2.5 rounded-xl bg-white border border-[#DFD8C8] text-xs font-semibold text-[#143628] cursor-pointer"
+                >
+                  Pas encore
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStartConfirmed}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-xs sm:text-sm font-bold shadow-md transition cursor-pointer"
+                >
+                  <Play className="w-4 h-4" />
+                  <span>Commencer maintenant</span>
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+=== app/api/assessments/route.ts ===
+import { NextResponse } from "next/server";
+import { getSession } from "@/lib/auth";
+import { supabase } from "@/lib/supabase";
+
+export async function POST(request: Request) {
+  try {
+    const session = await getSession();
+    if (!session || session.role === "ELEVE") {
+      return NextResponse.json({ error: "Non autorisé" }, { status: 401 });
+    }
+
+    const body = await request.json();
+
+    const { data, error } = await supabase
+      .from("assessments")
+      .insert({
+        created_by: session.userId,
+        mode: body.mode || "TRAINING",
+        title: body.title,
+        subject: body.subject,
+        language: body.language,
+        difficulty: body.difficulty,
+        exercise_type: body.exerciseType,
+        instructions: body.instructions,
+        source_content: body.sourceContent,
+        target_type: body.targetType,
+        target_ids: body.targetIds,
+        grading_mode: body.gradingMode,
+        coefficient: Number(body.coefficient) || 1,
+        timer_mode: body.timerMode,
+        timer_value: Number(body.timerValue) || 0,
+        result_release: body.resultRelease,
+        questions: body.questions,
+        status: "PUBLISHED",
+      })
+      .select()
+      .single();
+
+    if (error) {
+      console.error("Erreur insertion assessment :", error);
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    return NextResponse.json({ assessment: data });
+  } catch (err) {
+    console.error("Erreur serveur assessments :", err);
+    return NextResponse.json({ error: "Erreur serveur" }, { status: 500 });
+  }
+}
+
+export async function PATCH(request: Request) {
+  try {
+    const session = await getSession();
+    if (!session || session.role === "ELEVE") {
+      return NextResponse.json({ error: "Non autorisé" }, { status: 401 });
+    }
+
+    const { id, resultRelease } = await request.json();
+    if (!id) {
+      return NextResponse.json({ error: "ID manquant" }, { status: 400 });
+    }
+
+    const { error } = await supabase
+      .from("assessments")
+      .update({ result_release: resultRelease })
+      .eq("id", id);
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    return NextResponse.json({ success: true });
+  } catch {
+    return NextResponse.json({ error: "Erreur serveur" }, { status: 500 });
+  }
+}
+
+export async function DELETE(request: Request) {
+  try {
+    const session = await getSession();
+    if (!session || session.role === "ELEVE") {
+      return NextResponse.json({ error: "Non autorisé" }, { status: 401 });
+    }
+
+    const { searchParams } = new URL(request.url);
+    const id = searchParams.get("id");
+    if (!id) {
+      return NextResponse.json({ error: "ID manquant" }, { status: 400 });
+    }
+
+    const { error } = await supabase.from("assessments").delete().eq("id", id);
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    return NextResponse.json({ success: true });
+  } catch {
+    return NextResponse.json({ error: "Erreur serveur" }, { status: 500 });
+  }
+}
+=== app/api/grades/route.ts ===
+import { NextResponse } from "next/server";
+import { getSession } from "@/lib/auth";
+import { supabase } from "@/lib/supabase";
+
+export async function POST(request: Request) {
+  try {
+    const session = await getSession();
+    if (!session || session.role === "ELEVE") {
+      return NextResponse.json({ error: "Non autorisé" }, { status: 401 });
+    }
+
+    const body = await request.json();
+    const {
+      classId = null,
+      subject,
+      title,
+      type = "DEVOIR_TABLE",
+      maxScore = 20,
+      coefficient = 1,
+      trimester = "T1",
+      periodMonth,
+      entries = [],
+    } = body;
+
+    if (!subject?.trim() || !title?.trim()) {
+      return NextResponse.json(
+        { error: "La matière et l'intitulé de l'évaluation sont obligatoires." },
+        { status: 400 }
+      );
+    }
+
+    const validEntries = (
+      Array.isArray(entries) ? entries : []
+    ).filter(
+      (e: { studentId?: string; score?: string | number }) =>
+        e.studentId &&
+        e.score !== "" &&
+        e.score !== null &&
+        e.score !== undefined &&
+        !Number.isNaN(Number(e.score))
+    );
+
+    if (validEntries.length === 0) {
+      return NextResponse.json(
+        { error: "Veuillez saisir au moins une note valide." },
+        { status: 400 }
+      );
+    }
+
+    const parsedMax = Number(maxScore) > 0 ? Number(maxScore) : 20;
+    const parsedCoeff = Number(coefficient) > 0 ? Number(coefficient) : 1;
+
+    const rowsToInsert = validEntries.map(
+      (entry: {
+        studentId: string;
+        classId?: string | null;
+        score: string | number;
+        comment?: string;
+      }) => ({
+        student_id: entry.studentId,
+        class_id: entry.classId || classId || null,
+        subject: subject.trim(),
+        title: title.trim(),
+        type,
+        score: Number(entry.score),
+        max_score: parsedMax,
+        coefficient: parsedCoeff,
+        trimester,
+        period_month: periodMonth || new Date().toISOString().slice(0, 7),
+        comment: entry.comment?.trim() || null,
+      })
+    );
+
+    const { data, error } = await supabase
+      .from("grades")
+      .insert(rowsToInsert)
+      .select("*");
+
+    if (error) {
+      console.error("Erreur insertion notes :", error);
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    return NextResponse.json({ grades: data || [] });
+  } catch (err) {
+    console.error("Erreur serveur grades :", err);
+    return NextResponse.json({ error: "Erreur serveur" }, { status: 500 });
+  }
+}
+
+export async function DELETE(request: Request) {
+  try {
+    const session = await getSession();
+    if (!session || session.role === "ELEVE") {
+      return NextResponse.json({ error: "Non autorisé" }, { status: 401 });
+    }
+
+    const { searchParams } = new URL(request.url);
+    const id = searchParams.get("id");
+    if (!id) {
+      return NextResponse.json({ error: "ID manquant" }, { status: 400 });
+    }
+
+    const { error } = await supabase.from("grades").delete().eq("id", id);
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    return NextResponse.json({ success: true });
+  } catch {
+    return NextResponse.json({ error: "Erreur serveur" }, { status: 500 });
+  }
+}
+
