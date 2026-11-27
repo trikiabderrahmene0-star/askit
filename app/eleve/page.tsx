@@ -32,6 +32,7 @@ interface AssessmentRow {
 
 interface GradeRow {
   id: string;
+  assessment_id?: string | null;
   subject: string;
   title: string;
   score: number;
@@ -84,6 +85,7 @@ export default async function StudentDashboardPage() {
     { data: submissionsData },
     { data: draftsData },
     { data: gradesData },
+    { data: examsReleaseData },
     { data: unreadMessagesData },
   ] = await Promise.all([
     supabase
@@ -98,7 +100,7 @@ export default async function StudentDashboardPage() {
       .order("created_at", { ascending: false }),
     supabase
       .from("submissions")
-      .select("assessment_id")
+      .select("assessment_id, answers")
       .eq("student_id", session.userId),
     supabase
       .from("session_drafts")
@@ -109,6 +111,10 @@ export default async function StudentDashboardPage() {
       .select("*")
       .eq("student_id", session.userId)
       .order("created_at", { ascending: false }),
+    supabase
+      .from("assessments")
+      .select("id, result_release")
+      .eq("mode", "EXAM"),
     supabase
       .from("messages")
       .select("id, subject, content, created_at")
@@ -152,8 +158,24 @@ export default async function StudentDashboardPage() {
     )
     .slice(0, 4);
 
-  // 3. Aperçu des notes (3 dernières + moyenne générale)
-  const allGrades = (gradesData || []) as GradeRow[];
+  const releaseMap = new Map(
+    (examsReleaseData || []).map((a) => [a.id, a.result_release])
+  );
+  const validatedSubMap = new Map(
+    (submissionsData || []).map((s) => [
+      s.assessment_id,
+      Boolean(s.answers?.__teacher_review?.validated),
+    ])
+  );
+
+  // 3. Aperçu des notes (uniquement les notes autorisées/validées + moyenne générale)
+  const allGrades = ((gradesData || []) as GradeRow[]).filter((g) => {
+    if (g.type !== "EXAM" || !g.assessment_id) return true;
+    const releaseMode = releaseMap.get(g.assessment_id);
+    const isIndividuallyValidated =
+      validatedSubMap.get(g.assessment_id) === true;
+    return releaseMode === "IMMEDIATE" || isIndividuallyValidated;
+  });
   const recentGrades = allGrades.slice(0, 3);
   const generalAverage = computeAverage20(allGrades);
 
