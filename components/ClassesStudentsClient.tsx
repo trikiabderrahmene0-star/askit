@@ -19,7 +19,9 @@ import {
   AlertCircle,
   FileSpreadsheet,
   ShieldCheck,
+  Download,
 } from "lucide-react";
+import { downloadStudentCredentialsPdf } from "@/lib/student-credential-pdf";
 
 export interface ClassRecord {
   id: string;
@@ -128,6 +130,7 @@ export default function ClassesStudentsClient({
     GeneratedCredential[]
   >([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   const classMap = new Map(classes.map((c) => [c.id, c.name]));
 
@@ -317,6 +320,12 @@ export default function ClassesStudentsClient({
     const data = await res.json();
     if (res.ok && data.credential) {
       setCredentialsModal([data.credential]);
+      setDownloadingPdf(true);
+      try {
+        await downloadStudentCredentialsPdf([data.credential], classMap);
+      } finally {
+        setDownloadingPdf(false);
+      }
     }
   }
 
@@ -1162,11 +1171,33 @@ export default function ClassesStudentsClient({
 
                   <button
                     type="button"
+                    disabled={downloadingPdf}
+                    onClick={async () => {
+                      setDownloadingPdf(true);
+                      try {
+                        await downloadStudentCredentialsPdf(
+                          credentialsModal,
+                          classMap
+                        );
+                      } finally {
+                        setDownloadingPdf(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>
+                      {downloadingPdf ? "Création du PDF..." : "Télécharger PDF"}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => window.print()}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-xs font-bold transition cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] text-xs font-bold transition cursor-pointer"
                   >
                     <Printer className="w-3.5 h-3.5" />
-                    <span>Imprimer la fiche</span>
+                    <span>Imprimer</span>
                   </button>
 
                   <button
