@@ -22,9 +22,10 @@ import {
   AlertCircle,
   ShieldCheck,
   Unlock,
+  Pencil,
+  Save,
   X,
 } from "lucide-react";
-import AllowRetakeButton from "@/components/AllowRetakeButton";
 import SubjectSelect from "@/components/SubjectSelect";
 
 export interface QuestionItem {
@@ -47,8 +48,11 @@ export interface AssessmentRecord {
   mode?: "TRAINING" | "EXAM";
   title: string;
   subject: string;
+  language?: string;
   difficulty: string;
   exercise_type: string;
+  instructions?: string;
+  source_content?: string;
   grading_mode: string;
   coefficient?: number;
   timer_mode: string;
@@ -77,6 +81,14 @@ const EXERCISE_TYPES = [
   { id: "MIXTE", label: "Format Mixte" },
 ];
 
+const QUESTION_TYPE_OPTIONS: { id: QuestionItem["type"]; label: string }[] = [
+  { id: "QCM_UNIQUE", label: "QCM (Choix unique)" },
+  { id: "QCM_MULTIPLE", label: "QCM (Choix multiple)" },
+  { id: "VRAI_FAUX", label: "Vrai / Faux" },
+  { id: "REPONSE_COURTE", label: "Réponse courte" },
+  { id: "TEXTE_A_TROUS", label: "Texte à trous" },
+];
+
 const DIFFICULTIES = ["Facile", "Intermédiaire", "Difficile", "Adaptatif"];
 const LANGUAGES = ["Français", "Anglais", "Espagnol", "Allemand", "Arabe"];
 
@@ -91,6 +103,7 @@ export default function TrainingStudioClient({
 
   const [sessions, setSessions] = useState<AssessmentRecord[]>(initialSessions);
   const [studioOpen, setStudioOpen] = useState(false);
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
 
   // Paramètres pédagogiques
   const [title, setTitle] = useState("");
@@ -117,16 +130,15 @@ export default function TrainingStudioClient({
     isExam ? "DEFERRED" : "IMMEDIATE"
   );
 
-  // État & Questions générées
+  // État & Questions
   const [generating, setGenerating] = useState(false);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [questions, setQuestions] = useState<QuestionItem[]>([]);
 
-
-
   function resetStudio() {
+    setEditingSessionId(null);
     setTitle("");
     setSubject("");
     setLanguage("Français");
@@ -144,6 +156,63 @@ export default function TrainingStudioClient({
     setResultRelease(isExam ? "DEFERRED" : "IMMEDIATE");
     setQuestions([]);
     setErrorMsg("");
+  }
+
+  function startEditSession(item: AssessmentRecord) {
+    setEditingSessionId(item.id);
+    setTitle(item.title || "");
+    setSubject(item.subject || "");
+    setLanguage(item.language || "Français");
+    setDifficulty(item.difficulty || "Intermédiaire");
+    setExerciseType(item.exercise_type || "MIXTE");
+    setQuestionCount(
+      Array.isArray(item.questions) && item.questions.length > 0
+        ? item.questions.length
+        : 5
+    );
+    setInstructions(item.instructions || "");
+    setSourceContent(item.source_content || "");
+    setTargetType(
+      item.target_type === "STUDENTS" ? "STUDENTS" : "CLASSES"
+    );
+    setSelectedTargets(
+      Array.isArray(item.target_ids) ? [...item.target_ids] : []
+    );
+    setGradingMode(item.grading_mode || "20");
+    setCoefficient(Number(item.coefficient) || 1);
+    setTimerMode(
+      item.timer_mode === "GLOBAL" || item.timer_mode === "PER_QUESTION"
+        ? item.timer_mode
+        : "NONE"
+    );
+    setTimerValue(
+      Number(item.timer_value) > 0
+        ? Number(item.timer_value)
+        : isExam
+        ? 30
+        : 15
+    );
+    setResultRelease(
+      item.result_release === "DEFERRED" ? "DEFERRED" : "IMMEDIATE"
+    );
+
+    const clonedQuestions: QuestionItem[] = (item.questions || []).map(
+      (q, idx) => ({
+        id: q.id || `q_${Date.now()}_${idx}`,
+        type: q.type || "QCM_UNIQUE",
+        prompt: q.prompt || "",
+        options: Array.isArray(q.options) ? [...q.options] : [],
+        correctAnswers: Array.isArray(q.correctAnswers)
+          ? [...q.correctAnswers]
+          : [],
+        explanation: q.explanation || "",
+        points: Number(q.points) || 1,
+      })
+    );
+
+    setQuestions(clonedQuestions);
+    setErrorMsg("");
+    setStudioOpen(true);
   }
 
   function toggleTarget(id: string) {
@@ -237,6 +306,45 @@ export default function TrainingStudioClient({
     );
   }
 
+  function changeQuestionType(qId: string, newType: QuestionItem["type"]) {
+    setQuestions((prev) =>
+      prev.map((q) => {
+        if (q.id !== qId) return q;
+        if (newType === "VRAI_FAUX") {
+          return {
+            ...q,
+            type: newType,
+            options: ["Vrai", "Faux"],
+            correctAnswers: ["Vrai"],
+          };
+        }
+        if (newType === "QCM_UNIQUE" || newType === "QCM_MULTIPLE") {
+          const isOldVf =
+            q.options.length === 2 &&
+            q.options[0] === "Vrai" &&
+            q.options[1] === "Faux";
+          const opts =
+            q.options.length >= 2 && !isOldVf
+              ? q.options
+              : ["Choix A", "Choix B", "Choix C", "Choix D"];
+          const validCorrect = q.correctAnswers.filter((c) => opts.includes(c));
+          return {
+            ...q,
+            type: newType,
+            options: opts,
+            correctAnswers: validCorrect.length > 0 ? validCorrect : [opts[0]],
+          };
+        }
+        return {
+          ...q,
+          type: newType,
+          options: [],
+          correctAnswers: [q.correctAnswers[0] || ""],
+        };
+      })
+    );
+  }
+
   function updateOption(qId: string, optIndex: number, newValue: string) {
     setQuestions((prev) =>
       prev.map((q) => {
@@ -248,6 +356,36 @@ export default function TrainingStudioClient({
           c === oldVal ? newValue : c
         );
         return { ...q, options: nextOptions, correctAnswers: nextCorrect };
+      })
+    );
+  }
+
+  function addOption(qId: string) {
+    setQuestions((prev) =>
+      prev.map((q) => {
+        if (q.id !== qId) return q;
+        const nextNum = q.options.length + 1;
+        return {
+          ...q,
+          options: [...q.options, `Choix ${nextNum}`],
+        };
+      })
+    );
+  }
+
+  function removeOption(qId: string, optIndex: number) {
+    setQuestions((prev) =>
+      prev.map((q) => {
+        if (q.id !== qId || q.options.length <= 2) return q;
+        const removedVal = q.options[optIndex];
+        const nextOptions = q.options.filter((_, idx) => idx !== optIndex);
+        const nextCorrect = q.correctAnswers.filter((c) => c !== removedVal);
+        return {
+          ...q,
+          options: nextOptions,
+          correctAnswers:
+            nextCorrect.length > 0 ? nextCorrect : [nextOptions[0]],
+        };
       })
     );
   }
@@ -283,13 +421,13 @@ export default function TrainingStudioClient({
     setQuestions((prev) => [...prev, newQ]);
   }
 
-  async function handlePublish() {
+  async function handlePublishOrSave() {
     if (!title.trim() || !subject.trim()) {
       setErrorMsg("Le titre et la matière sont obligatoires.");
       return;
     }
     if (questions.length === 0) {
-      setErrorMsg("Générez ou ajoutez au moins une question avant de publier.");
+      setErrorMsg("Générez ou ajoutez au moins une question avant d'enregistrer.");
       return;
     }
 
@@ -297,11 +435,12 @@ export default function TrainingStudioClient({
     setErrorMsg("");
 
     try {
+      const isEditing = Boolean(editingSessionId);
       const res = await fetch("/api/assessments", {
-        method: "POST",
+        method: isEditing ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          mode,
+          ...(isEditing ? { id: editingSessionId } : { mode }),
           title,
           subject,
           language,
@@ -314,7 +453,7 @@ export default function TrainingStudioClient({
           gradingMode,
           coefficient: isExam ? coefficient : 1,
           timerMode,
-          timerValue,
+          timerValue: timerMode === "NONE" ? 0 : Number(timerValue) || 0,
           resultRelease,
           questions,
         }),
@@ -322,17 +461,31 @@ export default function TrainingStudioClient({
 
       const data = await res.json();
       if (!res.ok) {
-        setErrorMsg(data.error || "Erreur lors de la publication");
+        setErrorMsg(data.error || "Erreur lors de l'enregistrement");
         setPublishing(false);
         return;
       }
 
-      setSessions((prev) => [{ ...data.assessment, submissions_count: 0 }, ...prev]);
+      if (isEditing && data.assessment) {
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === editingSessionId
+              ? { ...data.assessment, submissions_count: s.submissions_count || 0 }
+              : s
+          )
+        );
+      } else if (data.assessment) {
+        setSessions((prev) => [
+          { ...data.assessment, submissions_count: 0 },
+          ...prev,
+        ]);
+      }
+
       resetStudio();
       setStudioOpen(false);
       router.refresh();
     } catch {
-      setErrorMsg("Erreur réseau lors de la publication.");
+      setErrorMsg("Erreur réseau lors de l'enregistrement.");
     } finally {
       setPublishing(false);
     }
@@ -367,8 +520,6 @@ export default function TrainingStudioClient({
   if (!studioOpen) {
     return (
       <div className="space-y-8">
-
-
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h1 className="text-2xl sm:text-3xl font-bold text-[#143628]">
@@ -377,7 +528,7 @@ export default function TrainingStudioClient({
             <p className="text-sm text-[#5C7469] mt-1">
               {isExam
                 ? "Évaluations officielles à tentative unique, sauvegarde anti-coupure et synchronisation directe avec le bulletin."
-                : "Créez des exercices interactifs ancrés sur vos cours et testez le rendu élève en un clic."}
+                : "Créez des exercices interactifs ancrés sur vos cours, modifiez-les à tout moment et testez le rendu élève."}
             </p>
           </div>
 
@@ -425,7 +576,10 @@ export default function TrainingStudioClient({
                 : "Cliquez sur « Nouvelle session » pour générer des QCM, textes à trous ou exercices mixtes directement depuis votre cours."}
             </p>
             <button
-              onClick={() => setStudioOpen(true)}
+              onClick={() => {
+                resetStudio();
+                setStudioOpen(true);
+              }}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#143628] text-white text-sm font-semibold hover:bg-[#1E4D3B] transition cursor-pointer"
             >
               <Plus className="w-4 h-4" />
@@ -474,7 +628,7 @@ export default function TrainingStudioClient({
                         ? `${item.timer_value} min`
                         : `${item.timer_value}s / quest.`}
                     </span>
-{isExam && (
+                    {isExam && (
                       <Link
                         href={`/admin/examens/${item.id}/copies`}
                         className="px-2.5 py-1 rounded-md bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] font-semibold underline underline-offset-2 transition"
@@ -491,7 +645,7 @@ export default function TrainingStudioClient({
                     {item.target_type === "CLASSES" ? "classe(s)" : "élève(s)"}
                   </span>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {isExam && item.result_release === "DEFERRED" && (
                       <button
                         onClick={() => handleReleaseResults(item.id)}
@@ -502,6 +656,16 @@ export default function TrainingStudioClient({
                         <span>Publier notes</span>
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => startEditSession(item)}
+                      title="Modifier le temps, les paramètres, les questions et les choix"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F7F4EB] hover:bg-[#E5DFD0] text-[#143628] text-xs font-semibold transition cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>Modifier</span>
+                    </button>
 
                     <Link
                       href={`/admin/entrainements/preview/${item.id}`}
@@ -529,26 +693,37 @@ export default function TrainingStudioClient({
   }
 
   // =========================================================================
-  // VUE 2 : STUDIO DE CRÉATION & ÉDITION JSON 100% NUMÉRIQUE
+  // VUE 2 : STUDIO DE CRÉATION & ÉDITION COMPLÈTE
   // =========================================================================
+  const isEditing = Boolean(editingSessionId);
+
   return (
     <div className="space-y-6 pb-16">
       <div className="flex flex-wrap items-center justify-between gap-4 bg-white p-4 sm:p-5 rounded-2xl border border-[#E5DFD0] shadow-xs">
         <div className="flex items-center gap-3">
           <button
-            onClick={() => setStudioOpen(false)}
+            onClick={() => {
+              resetStudio();
+              setStudioOpen(false);
+            }}
             className="p-2 rounded-xl bg-[#F7F4EB] hover:bg-[#E5DFD0] text-[#143628] transition cursor-pointer"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
           <div>
             <h1 className="text-xl font-bold text-[#143628]">
-              {isExam
+              {isEditing
+                ? isExam
+                  ? "Modifier l'examen"
+                  : "Modifier la session d'entraînement"
+                : isExam
                 ? "Studio de création — Examen officiel"
                 : "Studio de création — Entraînement"}
             </h1>
             <p className="text-xs text-[#5C7469]">
-              {isExam
+              {isEditing
+                ? "Modifiez la durée, le barème, les destinataires, les questions ou les choix, puis enregistrez."
+                : isExam
                 ? "Tentative unique • Sauvegarde auto • Synchronisation bulletin automatique"
                 : "Paramétrez, générez sur votre cours, éditez chaque question et publiez."}
             </p>
@@ -557,14 +732,22 @@ export default function TrainingStudioClient({
 
         {questions.length > 0 && (
           <button
-            onClick={handlePublish}
+            onClick={handlePublishOrSave}
             disabled={publishing}
             className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-sm font-semibold shadow-md transition cursor-pointer disabled:opacity-50"
           >
-            <Send className="w-4 h-4" />
+            {isEditing ? (
+              <Save className="w-4 h-4" />
+            ) : (
+              <Send className="w-4 h-4" />
+            )}
             <span>
               {publishing
-                ? "Publication..."
+                ? isEditing
+                  ? "Enregistrement..."
+                  : "Publication..."
+                : isEditing
+                ? "Enregistrer les modifications"
                 : isExam
                 ? "Publier l'examen"
                 : "Publier la session"}
@@ -608,11 +791,11 @@ export default function TrainingStudioClient({
               </div>
 
               <div>
-  <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
-    Matière *
-  </label>
-  <SubjectSelect value={subject} onChange={setSubject} required />
-</div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
+                  Matière *
+                </label>
+                <SubjectSelect value={subject} onChange={setSubject} required />
+              </div>
 
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
@@ -655,7 +838,9 @@ export default function TrainingStudioClient({
                   Type d&apos;exercice
                 </label>
                 <div className="flex items-center gap-2 text-xs">
-                  <span className="text-[#5C7469] font-medium">Nb questions :</span>
+                  <span className="text-[#5C7469] font-medium">
+                    Nb questions :
+                  </span>
                   <input
                     type="number"
                     min={1}
@@ -697,7 +882,7 @@ export default function TrainingStudioClient({
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
-                Instructions à l&apos;
+                Consignes & Objectifs pédagogiques
               </label>
               <textarea
                 rows={3}
@@ -860,21 +1045,28 @@ export default function TrainingStudioClient({
               )}
             </div>
 
+            {/* Chronomètre / Temps */}
             <div className="space-y-2">
               <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#143628]">
                 <Clock className="w-3.5 h-3.5 text-[#2D6A4F]" />
-                Chronomètre (optionnel)
+                Chronomètre / Durée
               </label>
               <select
                 value={timerMode}
                 onChange={(e) =>
-                  setTimerMode(e.target.value as "NONE" | "GLOBAL" | "PER_QUESTION")
+                  setTimerMode(
+                    e.target.value as "NONE" | "GLOBAL" | "PER_QUESTION"
+                  )
                 }
                 className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-xs font-semibold"
               >
                 <option value="NONE">Pas de limite de temps</option>
-                <option value="GLOBAL">Temps global pour la session (minutes)</option>
-                <option value="PER_QUESTION">Temps par question (secondes)</option>
+                <option value="GLOBAL">
+                  Temps global pour la session (minutes)
+                </option>
+                <option value="PER_QUESTION">
+                  Temps par question (secondes)
+                </option>
               </select>
 
               {timerMode !== "NONE" && (
@@ -887,17 +1079,24 @@ export default function TrainingStudioClient({
                     className="w-24 px-3 py-2 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm font-bold"
                   />
                   <span className="text-xs text-[#5C7469]">
-                    {timerMode === "GLOBAL" ? "minutes au total" : "secondes par question"}
+                    {timerMode === "GLOBAL"
+                      ? "minutes au total"
+                      : "secondes par question"}
                   </span>
                 </div>
               )}
             </div>
-<div>
+
+            <div>
               <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
                 <Eye className="w-3.5 h-3.5 text-[#2D6A4F]" />
                 Affichage des résultats
               </label>
-              <div className={`grid gap-2 ${isExam ? "grid-cols-2" : "grid-cols-1"}`}>
+              <div
+                className={`grid gap-2 ${
+                  isExam ? "grid-cols-2" : "grid-cols-1"
+                }`}
+              >
                 <button
                   type="button"
                   onClick={() => setResultRelease("IMMEDIATE")}
@@ -926,33 +1125,48 @@ export default function TrainingStudioClient({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={handleGenerateAll}
-              disabled={generating}
-              className="w-full py-3.5 rounded-xl bg-gradient-to-r from-[#143628] to-[#2D6A4F] hover:opacity-95 text-white font-bold text-sm shadow-lg shadow-[#143628]/20 flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60"
-            >
-              {generating ? (
-                <>
-                  <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>Génération en cours...</span>
-                </>
-              ) : (
-                <>
-                  <GraduationCap className="w-4 h-4" />
-                  <span>
-                    {isExam
-                      ? "Générer l'examen"
-                      : "Générer la session"}
-                  </span>
-                </>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={handleGenerateAll}
+                disabled={generating}
+                className="w-full py-3.5 rounded-xl bg-gradient-to-r from-[#143628] to-[#2D6A4F] hover:opacity-95 text-white font-bold text-sm shadow-lg shadow-[#143628]/20 flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60"
+              >
+                {generating ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>Génération en cours...</span>
+                  </>
+                ) : (
+                  <>
+                    <GraduationCap className="w-4 h-4" />
+                    <span>
+                      {isEditing
+                        ? "Régénérer toutes les questions"
+                        : isExam
+                        ? "Générer l'examen"
+                        : "Générer la session"}
+                    </span>
+                  </>
+                )}
+              </button>
+
+              {questions.length === 0 && (
+                <button
+                  type="button"
+                  onClick={addManualQuestion}
+                  className="w-full py-2.5 rounded-xl bg-[#FAF9F5] hover:bg-[#EFECE2] border border-[#DFD8C8] text-[#143628] font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Ajouter une question manuellement</span>
+                </button>
               )}
-            </button>
+            </div>
           </div>
         </div>
       </div>
 
-      {/* ÉDITEUR INTERACTIF DU JSON GÉNÉRÉ */}
+      {/* ÉDITEUR INTERACTIF DES QUESTIONS & CHOIX */}
       <AnimatePresence>
         {questions.length > 0 && (
           <motion.div
@@ -963,10 +1177,10 @@ export default function TrainingStudioClient({
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#EFECE2] pb-4">
               <div>
                 <h2 className="text-xl font-bold text-[#143628]">
-                  Aperçu & Édition interactive ({questions.length} questions)
+                  Édition des questions & choix ({questions.length} questions)
                 </h2>
                 <p className="text-xs text-[#5C7469]">
-                  Modifiez directement un énoncé, corrigez une réponse ou régénérez une question précise avant publication.
+                  Modifiez chaque énoncé, ajoutez ou supprimez des choix de réponses, changez la bonne réponse ou ajustez les points.
                 </p>
               </div>
 
@@ -983,19 +1197,35 @@ export default function TrainingStudioClient({
             <div className="space-y-5">
               {questions.map((q, index) => {
                 const isRegenerating = regeneratingId === q.id;
+                const isMultipleChoice =
+                  q.type === "QCM_UNIQUE" || q.type === "QCM_MULTIPLE";
+
                 return (
                   <div
                     key={q.id}
                     className="p-5 rounded-2xl bg-[#FAF9F5] border border-[#E5DFD0] space-y-4"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="w-7 h-7 rounded-lg bg-[#143628] text-white text-xs font-bold flex items-center justify-center">
                           {index + 1}
                         </span>
-                        <span className="px-2.5 py-1 rounded-lg bg-[#E6F2EC] text-[#143628] text-xs font-bold">
-                          {q.type}
-                        </span>
+                        <select
+                          value={q.type}
+                          onChange={(e) =>
+                            changeQuestionType(
+                              q.id,
+                              e.target.value as QuestionItem["type"]
+                            )
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-[#E6F2EC] text-[#143628] text-xs font-bold border border-[#C6E0D3] focus:outline-none cursor-pointer"
+                        >
+                          {QUESTION_TYPE_OPTIONS.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
                       </div>
 
                       <div className="flex items-center gap-2">
@@ -1059,13 +1289,24 @@ export default function TrainingStudioClient({
                       />
                     </div>
 
-                    {(q.type === "QCM_UNIQUE" ||
-                      q.type === "QCM_MULTIPLE" ||
-                      q.type === "VRAI_FAUX") && (
+                    {(isMultipleChoice || q.type === "VRAI_FAUX") && (
                       <div className="space-y-2">
-                        <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5C7469]">
-                          Choix (cliquez sur la coche pour définir la bonne réponse)
-                        </label>
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5C7469]">
+                            Choix (cliquez sur la coche verte pour définir la bonne réponse)
+                          </label>
+                          {isMultipleChoice && (
+                            <button
+                              type="button"
+                              onClick={() => addOption(q.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-[#E6F2EC] border border-[#DFD8C8] text-[11px] font-bold text-[#143628] transition cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>Ajouter un choix</span>
+                            </button>
+                          )}
+                        </div>
+
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                           {q.options.map((opt, optIdx) => {
                             const isCorrect = q.correctAnswers.includes(opt);
@@ -1081,6 +1322,7 @@ export default function TrainingStudioClient({
                                 <button
                                   type="button"
                                   onClick={() => toggleCorrectOption(q.id, opt)}
+                                  title="Marquer comme bonne réponse"
                                   className={`p-1 rounded-lg cursor-pointer ${
                                     isCorrect
                                       ? "text-[#143628]"
@@ -1098,6 +1340,16 @@ export default function TrainingStudioClient({
                                   }
                                   className="flex-1 bg-transparent text-xs font-medium text-[#143628] focus:outline-none"
                                 />
+                                {isMultipleChoice && q.options.length > 2 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => removeOption(q.id, optIdx)}
+                                    title="Supprimer ce choix"
+                                    className="p-1 rounded-lg text-[#9AA8A1] hover:text-red-600 transition cursor-pointer"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                               </div>
                             );
                           })}
@@ -1145,14 +1397,22 @@ export default function TrainingStudioClient({
             <div className="pt-4 flex justify-end">
               <button
                 type="button"
-                onClick={handlePublish}
+                onClick={handlePublishOrSave}
                 disabled={publishing}
                 className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white font-bold text-sm shadow-lg shadow-[#143628]/20 transition cursor-pointer disabled:opacity-50"
               >
-                <Send className="w-4 h-4" />
+                {isEditing ? (
+                  <Save className="w-4 h-4" />
+                ) : (
+                  <Send className="w-4 h-4" />
+                )}
                 <span>
                   {publishing
-                    ? "Publication en cours..."
+                    ? isEditing
+                      ? "Enregistrement en cours..."
+                      : "Publication en cours..."
+                    : isEditing
+                    ? "Enregistrer les modifications"
                     : isExam
                     ? "Valider et publier l'examen"
                     : "Valider et publier aux destinataires"}

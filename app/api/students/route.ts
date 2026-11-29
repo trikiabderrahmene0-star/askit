@@ -153,7 +153,7 @@ export async function POST(request: Request) {
     const { data: insertedStudents, error } = await supabase
       .from("users")
       .insert(rowsToInsert)
-      .select("id, full_name, username, class_id, created_at");
+      .select("id, full_name, username, password, class_id, created_at");
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
@@ -186,6 +186,69 @@ export async function PATCH(request: Request) {
 
     if (!id) {
       return NextResponse.json({ error: "ID élève manquant" }, { status: 400 });
+    }
+
+    // Modification directe du nom d'utilisateur et/ou du mot de passe d'un élève
+    if (action === "UPDATE_CREDENTIALS") {
+      const cleanUsername = String(body.username || "")
+        .trim()
+        .toLowerCase();
+      const cleanPassword = String(body.password || "").trim();
+
+      if (!cleanUsername) {
+        return NextResponse.json(
+          { error: "Le nom d'utilisateur ne peut pas être vide." },
+          { status: 400 }
+        );
+      }
+
+      const { data: duplicate } = await supabase
+        .from("users")
+        .select("id")
+        .eq("username", cleanUsername)
+        .neq("id", id)
+        .maybeSingle();
+
+      if (duplicate) {
+        return NextResponse.json(
+          { error: `L'identifiant "${cleanUsername}" est déjà utilisé par un autre compte.` },
+          { status: 409 }
+        );
+      }
+
+      const updatePayload: Record<string, unknown> = {
+        username: cleanUsername,
+      };
+
+      if (cleanPassword) {
+        updatePayload.password = cleanPassword;
+        updatePayload.password_hash = await hashIfAvailable(cleanPassword);
+      }
+
+      const { data, error } = await supabase
+        .from("users")
+        .update(updatePayload)
+        .eq("id", id)
+        .select("id, full_name, username, password, class_id, created_at")
+        .single();
+
+      if (error || !data) {
+        return NextResponse.json(
+          { error: error?.message || "Impossible de mettre à jour les identifiants" },
+          { status: 500 }
+        );
+      }
+
+      return NextResponse.json({
+        student: data,
+        credential: {
+          id: data.id,
+          fullName: data.full_name,
+          username: data.username,
+          password: data.password || cleanPassword,
+          classId: data.class_id,
+        },
+      });
     }
 
     // Validation d'une demande d'inscription élève
@@ -232,7 +295,7 @@ export async function PATCH(request: Request) {
         .from("users")
         .update(updatePayload)
         .eq("id", id)
-        .select("id, full_name, username, email, class_id, created_at")
+        .select("id, full_name, username, password, email, class_id, created_at")
         .single();
 
       if (error || !data) {
@@ -254,7 +317,7 @@ export async function PATCH(request: Request) {
       });
     }
 
-    // Réinitialisation du mot de passe
+    // Réinitialisation volontaire du mot de passe
     if (action === "RESET_PASSWORD") {
       const plainPassword = generateSecurePassword();
       const passwordHash = await hashIfAvailable(plainPassword);
@@ -266,7 +329,7 @@ export async function PATCH(request: Request) {
           password: plainPassword,
         })
         .eq("id", id)
-        .select("id, full_name, username, class_id")
+        .select("id, full_name, username, password, class_id")
         .single();
 
       if (error || !data) {

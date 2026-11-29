@@ -16,9 +16,13 @@ import {
   ShieldCheck,
   PenTool,
   GraduationCap,
+  Pencil,
+  Save,
+  Users,
 } from "lucide-react";
 
 import SubjectSelect from "@/components/SubjectSelect";
+
 export interface GradeRecord {
   id: string;
   student_id: string;
@@ -53,6 +57,19 @@ interface GradesPronoteClientProps {
   initialPublishedAverages: PublishedAverageRecord[];
   classes: { id: string; name: string; level: string }[];
   students: { id: string; full_name: string; class_id: string | null }[];
+}
+
+interface EvaluationGroup {
+  key: string;
+  classId: string;
+  subject: string;
+  title: string;
+  type: string;
+  maxScore: number;
+  coefficient: number;
+  trimester: string;
+  periodMonth: string;
+  grades: GradeRecord[];
 }
 
 const TRIMESTERS = [
@@ -93,6 +110,10 @@ function inferTrimester(g: GradeRecord): string {
   if (m >= 9 && m <= 12) return "T1";
   if (m >= 1 && m <= 3) return "T2";
   return "T3";
+}
+
+function buildEvaluationKey(g: GradeRecord): string {
+  return `${g.class_id || ""}||${g.subject.trim()}||${g.title.trim()}||${g.type}||${inferTrimester(g)}||${inferMonth(g)}`;
 }
 
 function computeWeightedAverage20(gradesList: GradeRecord[]): number | null {
@@ -141,8 +162,9 @@ export default function GradesPronoteClient({
     "BULLETIN"
   );
 
-  // Panneau de saisie rapide façon Pronote
+  // Panneau de saisie / édition par lot façon Pronote
   const [entryOpen, setEntryOpen] = useState(false);
+  const [editingGroupKey, setEditingGroupKey] = useState<string | null>(null);
   const [entryClassId, setEntryClassId] = useState<string>(
     classes[0]?.id || ""
   );
@@ -158,7 +180,21 @@ export default function GradesPronoteClient({
   const [draftComments, setDraftComments] = useState<Record<string, string>>(
     {}
   );
+  const [existingGradeIds, setExistingGradeIds] = useState<
+    Record<string, string>
+  >({});
   const [savingGrades, setSavingGrades] = useState(false);
+
+  // Modale d'édition rapide d'une note individuelle
+  const [editingSingleGrade, setEditingSingleGrade] =
+    useState<GradeRecord | null>(null);
+  const [singleScore, setSingleScore] = useState("");
+  const [singleMaxScore, setSingleMaxScore] = useState(20);
+  const [singleCoeff, setSingleCoeff] = useState(1);
+  const [singleTitle, setSingleTitle] = useState("");
+  const [singleSubject, setSingleSubject] = useState("");
+  const [singleComment, setSingleComment] = useState("");
+  const [savingSingleGrade, setSavingSingleGrade] = useState(false);
 
   // Modale de délibération (Calculer & Finaliser)
   const [deliberationModal, setDeliberationModal] = useState<
@@ -173,6 +209,32 @@ export default function GradesPronoteClient({
   const [successMsg, setSuccessMsg] = useState("");
 
   const classMap = new Map(classes.map((c) => [c.id, c.name]));
+
+  // Regroupement des évaluations existantes pour pouvoir revenir compléter les cases vides
+  const evaluationGroups = useMemo<EvaluationGroup[]>(() => {
+    const map = new Map<string, EvaluationGroup>();
+    for (const g of grades) {
+      const key = buildEvaluationKey(g);
+      const existing = map.get(key);
+      if (existing) {
+        existing.grades.push(g);
+      } else {
+        map.set(key, {
+          key,
+          classId: g.class_id || "",
+          subject: g.subject,
+          title: g.title,
+          type: g.type,
+          maxScore: Number(g.max_score) || 20,
+          coefficient: Number(g.coefficient) || 1,
+          trimester: inferTrimester(g),
+          periodMonth: inferMonth(g),
+          grades: [g],
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [grades]);
 
   // Élèves filtrés pour le tableau principal
   const displayedStudents = useMemo(() => {
@@ -267,7 +329,72 @@ export default function GradesPronoteClient({
   }, [studentRows]);
 
   // =========================================================================
-  // SAISIE RAPIDE DE NOTES (FAÇON PRONOTE)
+  // OUVRIR / CHARGER UNE ÉVALUATION (NOUVELLE OU EXISTANTE AVEC CASES VIDES)
+  // =========================================================================
+  function openNewEntryForm() {
+    setErrorMsg("");
+    setEditingGroupKey(null);
+    setExistingGradeIds({});
+    setDraftScores({});
+    setDraftComments({});
+    setEntryTitle("");
+    setEntryMaxScore(20);
+    setEntryBringTo20(false);
+    setEntryCoeff(1);
+    setEntryType("DEVOIR_TABLE");
+    if (selectedClassId !== "ALL") {
+      setEntryClassId(selectedClassId);
+    }
+    setEntryTrimester(selectedTrimester);
+    setEntryMonth(selectedMonth);
+    setEntryOpen(true);
+  }
+
+  function loadEvaluationGroupForEdit(group: EvaluationGroup) {
+    setErrorMsg("");
+    setEditingGroupKey(group.key);
+    setEntryClassId(group.classId || "");
+    setEntrySubject(group.subject);
+    setEntryTitle(group.title);
+    setEntryType(
+      GRADE_TYPES.some((t) => t.id === group.type) ? group.type : "DEVOIR_TABLE"
+    );
+    setEntryMaxScore(group.maxScore);
+    setEntryBringTo20(false);
+    setEntryCoeff(group.coefficient);
+    setEntryTrimester(group.trimester);
+    setEntryMonth(group.periodMonth);
+
+    const scoresMap: Record<string, string> = {};
+    const commentsMap: Record<string, string> = {};
+    const idsMap: Record<string, string> = {};
+
+    for (const g of group.grades) {
+      scoresMap[g.student_id] = String(g.score);
+      commentsMap[g.student_id] = g.comment || "";
+      idsMap[g.student_id] = g.id;
+    }
+
+    setDraftScores(scoresMap);
+    setDraftComments(commentsMap);
+    setExistingGradeIds(idsMap);
+    setEditingSingleGrade(null);
+    setEntryOpen(true);
+  }
+
+  function openSingleGradeEditor(g: GradeRecord) {
+    setErrorMsg("");
+    setEditingSingleGrade(g);
+    setSingleScore(String(g.score));
+    setSingleMaxScore(Number(g.max_score) || 20);
+    setSingleCoeff(Number(g.coefficient) || 1);
+    setSingleTitle(g.title);
+    setSingleSubject(g.subject);
+    setSingleComment(g.comment || "");
+  }
+
+  // =========================================================================
+  // SAISIE & MISE À JOUR PAR LOT (AVEC POSSIBILITÉ DE LAISSER VIDE)
   // =========================================================================
   async function handleSaveManualGrades(e: React.FormEvent) {
     e.preventDefault();
@@ -277,9 +404,10 @@ export default function GradesPronoteClient({
 
     try {
       const entries = entryStudents.map((st) => ({
+        gradeId: existingGradeIds[st.id] || null,
         studentId: st.id,
         classId: st.class_id,
-        score: draftScores[st.id],
+        score: draftScores[st.id] ?? "",
         comment: draftComments[st.id] || "",
       }));
 
@@ -304,19 +432,81 @@ export default function GradesPronoteClient({
       if (!res.ok) {
         setErrorMsg(data.error || "Erreur lors de l'enregistrement des notes.");
       } else {
-        setGrades((prev) => [...(data.grades || []), ...prev]);
+        const newlyInserted: GradeRecord[] = data.grades || [];
+        const updatedList: GradeRecord[] = data.updatedGrades || [];
+        const deletedIds: string[] = data.deletedIds || [];
+
+        setGrades((prev) => {
+          const updatedMap = new Map(updatedList.map((u) => [u.id, u]));
+          const filtered = prev
+            .filter((g) => !deletedIds.includes(g.id))
+            .map((g) => updatedMap.get(g.id) || g);
+          return [...newlyInserted, ...filtered];
+        });
+
+        const emptyCount = entryStudents.filter((st) => {
+          const val = draftScores[st.id];
+          return val === undefined || val === "" || Number.isNaN(Number(val));
+        }).length;
+
         setDraftScores({});
         setDraftComments({});
+        setExistingGradeIds({});
+        setEditingGroupKey(null);
         setEntryTitle("");
         setEntryOpen(false);
         setSuccessMsg(
-          `${data.grades?.length || 0} note(s) ajoutée(s) avec succès au relevé.`
+          `Notes enregistrées (${newlyInserted.length} ajoutée(s), ${updatedList.length} modifiée(s)${
+            emptyCount > 0
+              ? ` • ${emptyCount} élève(s) laissé(s) vide(s) à compléter plus tard`
+              : ""
+          }).`
         );
       }
     } catch {
       setErrorMsg("Erreur réseau pendant l'enregistrement des notes.");
     } finally {
       setSavingGrades(false);
+    }
+  }
+
+  async function handleSaveSingleGrade(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingSingleGrade) return;
+
+    setSavingSingleGrade(true);
+    setErrorMsg("");
+    setSuccessMsg("");
+
+    try {
+      const res = await fetch("/api/grades", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: editingSingleGrade.id,
+          score: singleScore,
+          maxScore: singleMaxScore,
+          coefficient: singleCoeff,
+          title: singleTitle,
+          subject: singleSubject,
+          comment: singleComment,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.error || "Impossible de modifier la note.");
+      } else if (data.grade) {
+        setGrades((prev) =>
+          prev.map((g) => (g.id === data.grade.id ? data.grade : g))
+        );
+        setEditingSingleGrade(null);
+        setSuccessMsg("La note a bien été modifiée.");
+      }
+    } catch {
+      setErrorMsg("Erreur réseau lors de la modification de la note.");
+    } finally {
+      setSavingSingleGrade(false);
     }
   }
 
@@ -426,7 +616,7 @@ export default function GradesPronoteClient({
             Mes notes & Bulletins
           </h1>
           <p className="text-sm text-[#5C7469] mt-1">
-            Relevé unifié (examens automatiques + devoirs manuels), calcul pondéré et délibération des moyennes.
+            Saisissez vos évaluations (en laissant des cases vides si besoin), modifiez n&apos;importe quelle note après coup et délibérez les moyennes.
           </p>
         </div>
 
@@ -434,18 +624,16 @@ export default function GradesPronoteClient({
           <button
             type="button"
             onClick={() => {
-              setErrorMsg("");
-              if (selectedClassId !== "ALL") {
-                setEntryClassId(selectedClassId);
+              if (entryOpen) {
+                setEntryOpen(false);
+              } else {
+                openNewEntryForm();
               }
-              setEntryTrimester(selectedTrimester);
-              setEntryMonth(selectedMonth);
-              setEntryOpen((prev) => !prev);
             }}
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-xs sm:text-sm font-semibold shadow-md shadow-[#143628]/20 transition cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>Saisir un devoir / note</span>
+            <span>Saisir / Compléter un devoir</span>
           </button>
 
           <button
@@ -491,7 +679,7 @@ export default function GradesPronoteClient({
       )}
 
       {/* =====================================================================
-          PANNEAU DE SAISIE RAPIDE DE NOTES (STYLE PRONOTE)
+          PANNEAU DE SAISIE & ÉDITION PAR LOT (STYLE PRONOTE)
          ===================================================================== */}
       <AnimatePresence>
         {entryOpen && (
@@ -502,14 +690,18 @@ export default function GradesPronoteClient({
             onSubmit={handleSaveManualGrades}
             className="bg-white rounded-3xl border border-[#DFD8C8] p-6 sm:p-8 shadow-sm space-y-6"
           >
-            <div className="flex items-center justify-between border-b border-[#EFECE2] pb-4">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#EFECE2] pb-4">
               <div>
                 <h2 className="text-lg font-bold text-[#143628] flex items-center gap-2">
                   <PenTool className="w-5 h-5 text-[#2D6A4F]" />
-                  <span>Nouvelle évaluation & Saisie des notes</span>
+                  <span>
+                    {editingGroupKey
+                      ? "Modifier ou compléter les notes du devoir"
+                      : "Nouvelle évaluation & Saisie des notes"}
+                  </span>
                 </h2>
                 <p className="text-xs text-[#5C7469]">
-                  Saisissez les notes obtenues par les élèves (laissez vide pour un élève absent ou non noté).
+                  Vous pouvez laisser la case vide pour certains élèves (absents ou non corrigés) et revenir plus tard compléter ou modifier n&apos;importe quelle note.
                 </p>
               </div>
               <button
@@ -520,6 +712,50 @@ export default function GradesPronoteClient({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {/* Sélecteur rapide pour reprendre un devoir existant et remplir les cases vides */}
+            {evaluationGroups.length > 0 && (
+              <div className="p-4 rounded-2xl bg-[#FAF9F5] border border-[#E5DFD0] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs">
+                  <p className="font-bold text-[#143628]">
+                    Reprendre une évaluation déjà créée (pour compléter les notes vides ou corriger) :
+                  </p>
+                  <p className="text-[#6B8277]">
+                    Sélectionnez un devoir existant pour charger automatiquement les notes déjà saisies et les élèves restants.
+                  </p>
+                </div>
+
+                <select
+                  value={editingGroupKey || ""}
+                  onChange={(e) => {
+                    const key = e.target.value;
+                    if (!key) {
+                      openNewEntryForm();
+                      return;
+                    }
+                    const found = evaluationGroups.find((g) => g.key === key);
+                    if (found) loadEvaluationGroupForEdit(found);
+                  }}
+                  className="sm:max-w-xs w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#DFD8C8] text-xs font-bold text-[#143628]"
+                >
+                  <option value="">+ Créer une nouvelle évaluation</option>
+                  {evaluationGroups.map((g) => {
+                    const clsStudentsCount = g.classId
+                      ? students.filter((s) => s.class_id === g.classId).length
+                      : students.length;
+                    const clsLabel = g.classId
+                      ? classMap.get(g.classId) || "Classe"
+                      : "Tous";
+                    return (
+                      <option key={g.key} value={g.key}>
+                        {g.subject} — {g.title} ({clsLabel} • {g.grades.length}/
+                        {clsStudentsCount} notés)
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div>
@@ -540,17 +776,16 @@ export default function GradesPronoteClient({
                 </select>
               </div>
 
-
-           <div>
-  <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
-    Matière *
-  </label>
-  <SubjectSelect
-    value={entrySubject}
-    onChange={setEntrySubject}
-    required
-  />
-</div>
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
+                  Matière *
+                </label>
+                <SubjectSelect
+                  value={entrySubject}
+                  onChange={setEntrySubject}
+                  required
+                />
+              </div>
 
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
@@ -628,7 +863,7 @@ export default function GradesPronoteClient({
                 >
                   {MONTHS_OPTIONS.map((m) => (
                     <option key={m.key} value={m.key}>
-                      {m.label}
+                      {m.label} ({m.trimester})
                     </option>
                   ))}
                 </select>
@@ -641,7 +876,7 @@ export default function GradesPronoteClient({
                 <select
                   value={entryTrimester}
                   onChange={(e) => setEntryTrimester(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm font-semibold text-[#143628]"
                 >
                   {TRIMESTERS.map((t) => (
                     <option key={t.id} value={t.id}>
@@ -652,66 +887,48 @@ export default function GradesPronoteClient({
               </div>
             </div>
 
-{/* Case à cocher : Amener la note sur 20 */}
-            <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl bg-[#FAF9F5] border border-[#DFD8C8]">
-              <label className="inline-flex items-center gap-3 cursor-pointer select-none">
+            {entryMaxScore !== 20 && (
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#143628] cursor-pointer bg-[#FAF9F5] px-3.5 py-2 rounded-xl border border-[#DFD8C8]">
                 <input
                   type="checkbox"
                   checked={entryBringTo20}
                   onChange={(e) => setEntryBringTo20(e.target.checked)}
-                  className="w-4 h-4 rounded border-[#DFD8C8] accent-[#143628] cursor-pointer"
+                  className="accent-[#143628]"
                 />
-                <div>
-                  <span className="text-sm font-bold text-[#143628]">
-                    Amener la note sur 20
-                  </span>
-                  <p className="text-xs text-[#5C7469]">
-                    Convertit automatiquement la note saisie sur /{entryMaxScore || 20} en une note publiée sur /20 (ex : 24/30 → 16/20).
-                  </p>
-                </div>
+                <span>Convertir automatiquement toutes les notes sur /20</span>
               </label>
+            )}
 
-              {entryBringTo20 && entryMaxScore !== 20 && entryMaxScore > 0 && (
-                <span className="px-3 py-1 rounded-xl bg-[#E6F2EC] border border-[#B9D8C8] text-xs font-bold text-[#143628]">
-                  Conversion active : /{entryMaxScore} → /20
-                </span>
-              )}
-            </div>
-            
-
-            {/* Grille de saisie rapide élève par élève */}
-            <div className="rounded-2xl border border-[#E5DFD0] overflow-hidden">
+            {/* Tableau de saisie élève par élève */}
+            <div className="overflow-x-auto rounded-2xl border border-[#E5DFD0]">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-[#FAF9F5] border-b border-[#EFECE2] text-[11px] font-bold uppercase tracking-wider text-[#5C7469]">
                     <th className="py-3 px-4">Élève</th>
-                    <th className="py-3 px-4 w-56">
-                      Note (/ {entryMaxScore})
-                    </th>
-                    <th className="py-3 px-4">Appréciation / Remarque (optionnel)</th>
+                    <th className="py-3 px-4">Statut</th>
+                    <th className="py-3 px-4">Note (/ {entryMaxScore})</th>
+                    <th className="py-3 px-4">Commentaire / Appréciation</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFECE2] text-sm">
                   {entryStudents.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={3}
-                        className="py-6 text-center text-xs text-[#6B8277]"
+                        colSpan={4}
+                        className="py-8 text-center text-xs text-[#6B8277]"
                       >
                         Aucun élève dans cette classe.
                       </td>
                     </tr>
                   ) : (
                     entryStudents.map((st) => {
-                      const rawVal = draftScores[st.id];
+                      const val = draftScores[st.id] ?? "";
                       const hasNumericVal =
-                        rawVal !== undefined &&
-                        rawVal !== "" &&
-                        !Number.isNaN(Number(rawVal));
+                        val !== "" && !Number.isNaN(Number(val));
                       const converted20 =
                         hasNumericVal && entryMaxScore > 0
                           ? Math.round(
-                              (Number(rawVal) / entryMaxScore) * 20 * 100
+                              (Number(val) / entryMaxScore) * 20 * 100
                             ) / 100
                           : null;
 
@@ -721,20 +938,32 @@ export default function GradesPronoteClient({
                             {st.full_name}
                           </td>
                           <td className="py-2.5 px-4">
+                            {hasNumericVal ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold">
+                                <CheckCircle2 className="w-3 h-3" />
+                                Noté
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-semibold">
+                                Vide (à compléter)
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-4">
                             <div className="flex items-center gap-2">
                               <input
                                 type="number"
                                 step="0.25"
                                 min={0}
                                 max={entryMaxScore}
-                                value={draftScores[st.id] ?? ""}
+                                value={val}
                                 onChange={(e) =>
                                   setDraftScores((prev) => ({
                                     ...prev,
                                     [st.id]: e.target.value,
                                   }))
                                 }
-                                placeholder={`ex: ${Math.round(entryMaxScore * 0.75)}`}
+                                placeholder="Vide"
                                 className="w-24 px-3 py-1.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm font-bold text-[#143628] focus:outline-none focus:border-[#143628]"
                               />
                               {entryBringTo20 &&
@@ -779,11 +1008,16 @@ export default function GradesPronoteClient({
               <button
                 type="submit"
                 disabled={savingGrades}
-                className="px-6 py-2.5 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-xs sm:text-sm font-bold shadow-md transition cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-xs sm:text-sm font-bold shadow-md transition cursor-pointer disabled:opacity-50"
               >
-                {savingGrades
-                  ? "Enregistrement..."
-                  : "Publier les notes dans le relevé"}
+                <Save className="w-4 h-4" />
+                <span>
+                  {savingGrades
+                    ? "Enregistrement..."
+                    : editingGroupKey
+                    ? "Enregistrer les modifications"
+                    : "Publier les notes dans le relevé"}
+                </span>
               </button>
             </div>
           </motion.form>
@@ -907,13 +1141,17 @@ export default function GradesPronoteClient({
 
           <div className="flex flex-wrap items-center gap-3 text-xs">
             <div className="px-3 py-1.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8]">
-              <span className="text-[#5C7469]">Moy. classe ({currentMonthObj.label}) : </span>
+              <span className="text-[#5C7469]">
+                Moy. classe ({currentMonthObj.label}) :{" "}
+              </span>
               <strong className="text-[#143628]">
                 {classSummary.avgM !== null ? `${classSummary.avgM} / 20` : "—"}
               </strong>
             </div>
             <div className="px-3 py-1.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8]">
-              <span className="text-[#5C7469]">Moy. classe ({selectedTrimester}) : </span>
+              <span className="text-[#5C7469]">
+                Moy. classe ({selectedTrimester}) :{" "}
+              </span>
               <strong className="text-[#143628]">
                 {classSummary.avgT !== null ? `${classSummary.avgT} / 20` : "—"}
               </strong>
@@ -927,6 +1165,12 @@ export default function GradesPronoteClient({
          ===================================================================== */}
       {activeTab === "BULLETIN" && (
         <div className="bg-white rounded-3xl border border-[#E5DFD0] shadow-xs overflow-hidden">
+          <div className="px-5 py-3 bg-[#FAF9F5] border-b border-[#EFECE2] flex items-center justify-between text-xs text-[#5C7469]">
+            <span>
+              Astuce : cliquez sur une pastille de note pour la modifier ou compléter le devoir de la classe.
+            </span>
+          </div>
+
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
@@ -986,7 +1230,7 @@ export default function GradesPronoteClient({
                           </p>
                         </td>
 
-                        {/* Liste des notes (Badges Examens + Devoirs manuels) */}
+                        {/* Liste des notes (Badges cliquables pour modifier) */}
                         <td className="py-4 px-5">
                           {row.trimesterGrades.length === 0 ? (
                             <span className="text-xs italic text-[#9AA8A1]">
@@ -999,11 +1243,12 @@ export default function GradesPronoteClient({
                                 return (
                                   <div
                                     key={g.id}
-                                    title={`${g.subject} — ${g.title} (Coeff. ${g.coefficient})`}
-                                    className={`group inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs ${
+                                    onClick={() => openSingleGradeEditor(g)}
+                                    title={`Cliquer pour modifier : ${g.subject} — ${g.title} (Coeff. ${g.coefficient})`}
+                                    className={`group inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer transition hover:shadow-xs ${
                                       isAutoExam
-                                        ? "bg-[#E6F2EC] border-[#B9D8C8] text-[#143628]"
-                                        : "bg-[#FAF9F5] border-[#DFD8C8] text-[#143628]"
+                                        ? "bg-[#E6F2EC] border-[#B9D8C8] text-[#143628] hover:bg-[#D4E9DE]"
+                                        : "bg-[#FAF9F5] border-[#DFD8C8] text-[#143628] hover:bg-[#F1ECE0]"
                                     }`}
                                   >
                                     {isAutoExam && (
@@ -1015,9 +1260,13 @@ export default function GradesPronoteClient({
                                     <span className="text-[10px] text-[#5C7469]">
                                       ({g.subject.slice(0, 8)} • c.{g.coefficient})
                                     </span>
+                                    <Pencil className="w-3 h-3 text-[#2D6A4F] opacity-70 group-hover:opacity-100" />
                                     <button
                                       type="button"
-                                      onClick={() => handleDeleteGrade(g.id)}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleDeleteGrade(g.id);
+                                      }}
                                       title="Supprimer cette note"
                                       className="hidden group-hover:inline-flex text-red-600 hover:text-red-800 ml-0.5 cursor-pointer"
                                     >
@@ -1092,76 +1341,325 @@ export default function GradesPronoteClient({
       )}
 
       {/* =====================================================================
-          VUE 2 : HISTORIQUE DÉTAILLÉ DES NOTES (EXAMENS AUTO + MANUELLES)
+          VUE 2 : DEVOIRS REGROUPÉS + HISTORIQUE DÉTAILLÉ DES NOTES
          ===================================================================== */}
       {activeTab === "HISTORY" && (
-        <div className="bg-white rounded-3xl border border-[#E5DFD0] shadow-xs overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-[#FAF9F5] border-b border-[#EFECE2] text-[11px] font-bold uppercase tracking-wider text-[#5C7469]">
-                  <th className="py-3.5 px-5">Élève</th>
-                  <th className="py-3.5 px-5">Source</th>
-                  <th className="py-3.5 px-5">Matière & Évaluation</th>
-                  <th className="py-3.5 px-5">Note</th>
-                  <th className="py-3.5 px-5">Coeff.</th>
-                  <th className="py-3.5 px-5">Période</th>
-                  <th className="py-3.5 px-5 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#EFECE2] text-sm">
-                {grades.map((g) => {
-                  const st = students.find((s) => s.id === g.student_id);
-                  const isAutoExam = g.type === "EXAM";
-
+        <div className="space-y-6">
+          {/* Cartes des évaluations par classe pour compléter les cases vides */}
+          {evaluationGroups.length > 0 && (
+            <div className="bg-white rounded-3xl border border-[#E5DFD0] p-5 shadow-xs space-y-3">
+              <h3 className="text-sm font-bold text-[#143628] flex items-center gap-2">
+                <Users className="w-4 h-4 text-[#2D6A4F]" />
+                <span>Devoirs & Évaluations par classe (compléter ou modifier)</span>
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {evaluationGroups.map((g) => {
+                  const totalStudents = g.classId
+                    ? students.filter((s) => s.class_id === g.classId).length
+                    : students.length;
+                  const missingCount = Math.max(
+                    0,
+                    totalStudents - g.grades.length
+                  );
                   return (
-                    <tr key={g.id} className="hover:bg-[#FAF9F5]/60">
-                      <td className="py-3.5 px-5 font-bold text-[#143628]">
-                        {st?.full_name || "Élève"}
-                      </td>
-                      <td className="py-3.5 px-5">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold ${
-                            isAutoExam
-                              ? "bg-[#E6F2EC] text-[#143628]"
-                              : "bg-[#F7F4EB] text-[#4A6358]"
-                          }`}
-                        >
-                          {isAutoExam ? "Examen Auto" : g.type}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-5">
-                        <p className="font-semibold text-[#143628]">
-                          {g.subject}
+                    <div
+                      key={g.key}
+                      className="p-4 rounded-2xl bg-[#FAF9F5] border border-[#E5DFD0] flex flex-col justify-between gap-3"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <span className="text-xs font-bold text-[#2D6A4F]">
+                            {g.subject}
+                          </span>
+                          <span className="text-[11px] text-[#6B8277]">
+                            {g.classId
+                              ? classMap.get(g.classId) || "Classe"
+                              : "Tous"}{" "}
+                            • {g.trimester}
+                          </span>
+                        </div>
+                        <p className="font-bold text-sm text-[#143628] line-clamp-1">
+                          {g.title}
                         </p>
-                        <p className="text-xs text-[#6B8277]">{g.title}</p>
-                      </td>
-                      <td className="py-3.5 px-5 font-extrabold text-[#143628]">
-                        {g.score} / {g.max_score}
-                      </td>
-                      <td className="py-3.5 px-5 text-xs font-semibold text-[#5C7469]">
-                        {g.coefficient}
-                      </td>
-                      <td className="py-3.5 px-5 text-xs text-[#6B8277]">
-                        {inferTrimester(g)} • {inferMonth(g)}
-                      </td>
-                      <td className="py-3.5 px-5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteGrade(g.id)}
-                          className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 transition cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
+                        <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
+                          <span className="px-2 py-0.5 rounded-md bg-white border border-[#DFD8C8] font-semibold text-[#143628]">
+                            {g.grades.length}/{totalStudents} notés
+                          </span>
+                          {missingCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 font-bold">
+                              {missingCount} case(s) vide(s)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => loadEvaluationGroupForEdit(g)}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-xs font-semibold transition cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>
+                          {missingCount > 0
+                            ? "Compléter / Modifier les notes"
+                            : "Modifier les notes"}
+                        </span>
+                      </button>
+                    </div>
                   );
                 })}
-              </tbody>
-            </table>
+              </div>
+            </div>
+          )}
+
+          {/* Tableau individuel */}
+          <div className="bg-white rounded-3xl border border-[#E5DFD0] shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-[#FAF9F5] border-b border-[#EFECE2] text-[11px] font-bold uppercase tracking-wider text-[#5C7469]">
+                    <th className="py-3.5 px-5">Élève</th>
+                    <th className="py-3.5 px-5">Source</th>
+                    <th className="py-3.5 px-5">Matière & Évaluation</th>
+                    <th className="py-3.5 px-5">Note</th>
+                    <th className="py-3.5 px-5">Coeff.</th>
+                    <th className="py-3.5 px-5">Période</th>
+                    <th className="py-3.5 px-5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EFECE2] text-sm">
+                  {grades.map((g) => {
+                    const st = students.find((s) => s.id === g.student_id);
+                    const isAutoExam = g.type === "EXAM";
+
+                    return (
+                      <tr key={g.id} className="hover:bg-[#FAF9F5]/60">
+                        <td className="py-3.5 px-5 font-bold text-[#143628]">
+                          {st?.full_name || "Élève"}
+                        </td>
+                        <td className="py-3.5 px-5">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold ${
+                              isAutoExam
+                                ? "bg-[#E6F2EC] text-[#143628]"
+                                : "bg-[#F7F4EB] text-[#4A6358]"
+                            }`}
+                          >
+                            {isAutoExam ? "Examen Auto" : g.type}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-5">
+                          <p className="font-semibold text-[#143628]">
+                            {g.subject}
+                          </p>
+                          <p className="text-xs text-[#6B8277]">{g.title}</p>
+                        </td>
+                        <td className="py-3.5 px-5 font-extrabold text-[#143628]">
+                          {g.score} / {g.max_score}
+                        </td>
+                        <td className="py-3.5 px-5 text-xs font-semibold text-[#5C7469]">
+                          {g.coefficient}
+                        </td>
+                        <td className="py-3.5 px-5 text-xs text-[#6B8277]">
+                          {inferTrimester(g)} • {inferMonth(g)}
+                        </td>
+                        <td className="py-3.5 px-5 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openSingleGradeEditor(g)}
+                              title="Modifier cette note"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#F7F4EB] hover:bg-[#E5DFD0] text-[#143628] text-xs font-semibold transition cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>Modifier</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteGrade(g.id)}
+                              title="Supprimer cette note"
+                              className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 transition cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
+
+      {/* =====================================================================
+          MODALE D'ÉDITION RAPIDE D'UNE NOTE INDIVIDUELLE
+         ===================================================================== */}
+      <AnimatePresence>
+        {editingSingleGrade && (
+          <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
+            <motion.form
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              onSubmit={handleSaveSingleGrade}
+              className="bg-white rounded-3xl border border-[#DFD8C8] max-w-lg w-full shadow-2xl overflow-hidden"
+            >
+              <div className="p-5 border-b border-[#EFECE2] flex items-center justify-between">
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#2D6A4F]">
+                    Modifier la note
+                  </span>
+                  <h3 className="text-lg font-bold text-[#143628]">
+                    {students.find(
+                      (s) => s.id === editingSingleGrade.student_id
+                    )?.full_name || "Élève"}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingSingleGrade(null)}
+                  className="p-2 rounded-xl text-[#6B8277] hover:bg-[#F7F4EB] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1">
+                      Note obtenue *
+                    </label>
+                    <input
+                      type="number"
+                      step="0.25"
+                      min={0}
+                      max={singleMaxScore}
+                      required
+                      value={singleScore}
+                      onChange={(e) => setSingleScore(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-base font-extrabold text-[#143628]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1">
+                      Noté sur (Barème)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      required
+                      value={singleMaxScore}
+                      onChange={(e) =>
+                        setSingleMaxScore(Number(e.target.value))
+                      }
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-base font-bold text-[#143628]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1">
+                      Matière
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={singleSubject}
+                      onChange={(e) => setSingleSubject(e.target.value)}
+                      className="w-full px-3.5 py-2 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1">
+                      Coefficient
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={0.5}
+                      max={10}
+                      required
+                      value={singleCoeff}
+                      onChange={(e) => setSingleCoeff(Number(e.target.value))}
+                      className="w-full px-3.5 py-2 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm font-bold"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1">
+                    Intitulé de l&apos;évaluation
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={singleTitle}
+                    onChange={(e) => setSingleTitle(e.target.value)}
+                    className="w-full px-3.5 py-2 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1">
+                    Commentaire / Appréciation
+                  </label>
+                  <input
+                    type="text"
+                    value={singleComment}
+                    onChange={(e) => setSingleComment(e.target.value)}
+                    placeholder="Commentaire sur la copie..."
+                    className="w-full px-3.5 py-2 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-xs"
+                  />
+                </div>
+
+                {editingSingleGrade.type !== "EXAM" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const group = evaluationGroups.find(
+                        (g) => g.key === buildEvaluationKey(editingSingleGrade)
+                      );
+                      if (group) loadEvaluationGroupForEdit(group);
+                    }}
+                    className="w-full py-2.5 px-3 rounded-xl bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span>
+                      Ouvrir tout le devoir de la classe (compléter les notes vides)
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              <div className="p-4 border-t border-[#EFECE2] bg-[#FAF9F5] flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setEditingSingleGrade(null)}
+                  className="px-4 py-2 rounded-xl bg-white border border-[#DFD8C8] text-xs font-semibold text-[#143628] cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingSingleGrade}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>
+                    {savingSingleGrade ? "Enregistrement..." : "Enregistrer"}
+                  </span>
+                </button>
+              </div>
+            </motion.form>
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* =====================================================================
           MODALE DE DÉLIBÉRATION : CALCULER & FINALISER LES MOYENNES
@@ -1232,7 +1730,9 @@ export default function GradesPronoteClient({
                                   avg
                                 )}`}
                               >
-                                {avg !== null ? `${avg.toFixed(2)} / 20` : "Aucune note"}
+                                {avg !== null
+                                  ? `${avg.toFixed(2)} / 20`
+                                  : "Aucune note"}
                               </span>
                             </td>
                             <td className="py-3 px-4">

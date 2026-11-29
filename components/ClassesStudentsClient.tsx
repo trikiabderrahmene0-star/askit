@@ -18,8 +18,10 @@ import {
   RefreshCw,
   AlertCircle,
   FileSpreadsheet,
-  ShieldCheck,
   Download,
+  Save,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { downloadStudentCredentialsPdf } from "@/lib/student-credential-pdf";
 
@@ -35,6 +37,7 @@ export interface StudentRecord {
   id: string;
   full_name: string;
   username: string | null;
+  password?: string | null;
   email?: string | null;
   class_id: string | null;
   created_at: string;
@@ -103,6 +106,7 @@ export default function ClassesStudentsClient({
   // Filtre actif
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
+  const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
 
   // Modale / Panneau création de classe
   const [classFormOpen, setClassFormOpen] = useState(false);
@@ -125,16 +129,19 @@ export default function ClassesStudentsClient({
 
   const [errorMsg, setErrorMsg] = useState("");
 
-  // Fiche d'identifiants générée (modale imprimable & copiable)
+  // Fiche d'identifiants générée / éditable (modale imprimable & PDF)
   const [credentialsModal, setCredentialsModal] = useState<
     GeneratedCredential[]
   >([]);
+  const [modalError, setModalError] = useState("");
+  const [savingCreds, setSavingCreds] = useState(false);
+  const [savedCredsBanner, setSavedCredsBanner] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   const classMap = new Map(classes.map((c) => [c.id, c.name]));
 
-  // Aperçu en direct du identifiant prenom.nom
+  // Aperçu en direct de l'identifiant nom.prenom
   const usernamePreview = (() => {
     const f = previewSlug(firstName);
     const l = previewSlug(lastName);
@@ -226,6 +233,8 @@ export default function ClassesStudentsClient({
         setErrorMsg(data.error || "Impossible de créer les comptes élèves.");
       } else {
         setStudents((prev) => [...(data.students || []), ...prev]);
+        setModalError("");
+        setSavedCredsBanner(false);
         setCredentialsModal(data.credentials || []);
         setFirstName("");
         setLastName("");
@@ -271,6 +280,8 @@ export default function ClassesStudentsClient({
           setStudents((prev) => [data.student, ...prev]);
         }
         if (data.credential) {
+          setModalError("");
+          setSavedCredsBanner(false);
           setCredentialsModal([data.credential]);
         }
       }
@@ -307,25 +318,105 @@ export default function ClassesStudentsClient({
     }
   }
 
-  async function handleResetPassword(studentId: string) {
-    const res = await fetch("/api/students", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        id: studentId,
-        action: "RESET_PASSWORD",
-      }),
-    });
+  // Ouvre la fiche d'identifiants avec les valeurs ACTUELLES sans écraser le mot de passe
+  function handleOpenStudentCard(st: StudentRecord) {
+    setModalError("");
+    setSavedCredsBanner(false);
+    setCredentialsModal([
+      {
+        id: st.id,
+        fullName: st.full_name,
+        username: st.username || "",
+        password: st.password || "",
+        classId: st.class_id,
+      },
+    ]);
+  }
 
-    const data = await res.json();
-    if (res.ok && data.credential) {
-      setCredentialsModal([data.credential]);
-      setDownloadingPdf(true);
-      try {
-        await downloadStudentCredentialsPdf([data.credential], classMap);
-      } finally {
-        setDownloadingPdf(false);
+  // Enregistre les modifications d'identifiant / mot de passe depuis la modale
+  async function handleSaveModalCredentials(
+    cred: GeneratedCredential,
+    index: number,
+    alsoDownloadPdf = false
+  ) {
+    if (!cred.id) return;
+    setModalError("");
+    setSavedCredsBanner(false);
+    setSavingCreds(true);
+
+    try {
+      const res = await fetch("/api/students", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: cred.id,
+          action: "UPDATE_CREDENTIALS",
+          username: cred.username,
+          password: cred.password,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        setModalError(data.error || "Erreur lors de l'enregistrement.");
+        return false;
       }
+
+      const updatedCred: GeneratedCredential = data.credential || {
+        ...cred,
+        username: cred.username.trim().toLowerCase(),
+        password: cred.password.trim(),
+      };
+
+      setCredentialsModal((prev) =>
+        prev.map((item, idx) => (idx === index ? updatedCred : item))
+      );
+
+      setStudents((prev) =>
+        prev.map((s) =>
+          s.id === cred.id
+            ? {
+                ...s,
+                username: updatedCred.username,
+                password: updatedCred.password,
+              }
+            : s
+        )
+      );
+
+      setSavedCredsBanner(true);
+      setTimeout(() => setSavedCredsBanner(false), 2500);
+
+      if (alsoDownloadPdf) {
+        setDownloadingPdf(true);
+        try {
+          await downloadStudentCredentialsPdf([updatedCred], classMap);
+        } finally {
+          setDownloadingPdf(false);
+        }
+      }
+      return true;
+    } catch {
+      setModalError("Erreur réseau lors de la sauvegarde.");
+      return false;
+    } finally {
+      setSavingCreds(false);
+    }
+  }
+
+  async function handleDownloadModalPdf() {
+    setModalError("");
+    // Si 1 élève avec ID, on sauvegarde automatiquement ses champs modifiés avant de générer le PDF
+    if (credentialsModal.length === 1 && credentialsModal[0].id) {
+      await handleSaveModalCredentials(credentialsModal[0], 0, true);
+      return;
+    }
+
+    setDownloadingPdf(true);
+    try {
+      await downloadStudentCredentialsPdf(credentialsModal, classMap);
+    } finally {
+      setDownloadingPdf(false);
     }
   }
 
@@ -415,7 +506,7 @@ export default function ClassesStudentsClient({
             Mes élèves et mes classes
           </h1>
           <p className="text-sm text-[#5C7469] mt-1">
-            Organisez vos niveaux, inscrivez vos élèves et générez leurs fiches d&apos;identifiants en un clic.
+            Organisez vos niveaux, inscrivez vos élèves, modifiez leurs accès et générez leurs fiches PDF.
           </p>
         </div>
 
@@ -632,29 +723,27 @@ export default function ClassesStudentsClient({
 
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
-                    Classe d&apos;affectation
+                    Classe (optionnel)
                   </label>
                   <select
                     value={targetClassId}
                     onChange={(e) => setTargetClassId(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
                   >
-                    <option value="">-- Sans classe pour le moment --</option>
+                    <option value="">-- Sans classe --</option>
                     {classes.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.name} ({c.level})
+                        {c.name}
                       </option>
                     ))}
                   </select>
                 </div>
 
-                {/* Aperçu en direct des identifiants générés */}
                 <div className="md:col-span-3 p-4 rounded-2xl bg-[#E6F2EC] border border-[#C6E0D3] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="space-y-1">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#2D6A4F] flex items-center gap-1.5">
-                      <ShieldCheck className="w-3.5 h-3.5" />
-                      Identifiants générés automatiquement
-                    </span>
+                    <p className="text-xs font-bold uppercase tracking-wider text-[#2D6A4F]">
+                      Aperçu des identifiants générés
+                    </p>
                     <div className="flex flex-wrap items-center gap-4 text-xs text-[#143628]">
                       <span>
                         Identifiant :{" "}
@@ -730,7 +819,7 @@ export default function ClassesStudentsClient({
                         ))}
                       </select>
                       <p className="text-[11px] text-[#5C7469] mt-2">
-                        Chaque élève recevra automatiquement son identifiant unique <strong>nom.prenom</strong> et un mot de passe sécurisé prêt à imprimer.
+                        Chaque élève recevra automatiquement son identifiant unique <strong>nom.prenom</strong> et un mot de passe sécurisé prêt à télécharger en PDF.
                       </p>
                     </div>
 
@@ -913,7 +1002,6 @@ export default function ClassesStudentsClient({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {/* Carte Tous les élèves */}
           <button
             type="button"
             onClick={() => setSelectedClassFilter("ALL")}
@@ -955,7 +1043,6 @@ export default function ClassesStudentsClient({
             </p>
           </button>
 
-          {/* Cartes par classe */}
           {classes.map((cls) => {
             const count = students.filter((s) => s.class_id === cls.id).length;
             const active = selectedClassFilter === cls.id;
@@ -1024,7 +1111,7 @@ export default function ClassesStudentsClient({
               Liste des élèves ({filteredStudents.length})
             </h2>
             <p className="text-xs text-[#5C7469]">
-              Modifiez la classe d&apos;un élève directement ou régénérez sa fiche de connexion.
+              Cliquez sur « Fiche identifiants » pour consulter, modifier ou télécharger le PDF d&apos;un élève.
             </p>
           </div>
 
@@ -1063,62 +1150,96 @@ export default function ClassesStudentsClient({
               <thead>
                 <tr className="border-b border-[#EFECE2] bg-[#FAF9F5] text-[11px] font-bold uppercase tracking-wider text-[#5C7469]">
                   <th className="py-3.5 px-5">Élève</th>
-                  <th className="py-3.5 px-5">Identifiant de connexion</th>
+                  <th className="py-3.5 px-5">Identifiant</th>
+                  <th className="py-3.5 px-5">Mot de passe</th>
                   <th className="py-3.5 px-5">Classe</th>
                   <th className="py-3.5 px-5 text-right">Identifiants & Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EFECE2] text-sm">
-                {filteredStudents.map((st) => (
-                  <tr key={st.id} className="hover:bg-[#FAF9F5]/70 transition">
-                    <td className="py-3.5 px-5 font-bold text-[#143628]">
-                      {st.full_name}
-                    </td>
-                    <td className="py-3.5 px-5">
-                      <span className="font-mono text-xs px-2.5 py-1 rounded-lg bg-[#F7F4EB] border border-[#DFD8C8] text-[#143628]">
-                        {st.username || "—"}
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-5">
-                      <select
-                        value={st.class_id || ""}
-                        onChange={(e) =>
-                          handleChangeStudentClass(st.id, e.target.value)
-                        }
-                        className="px-3 py-1.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-xs font-semibold text-[#143628] focus:outline-none focus:border-[#2D6A4F]"
-                      >
-                        <option value="">Sans classe</option>
-                        {classes.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td className="py-3.5 px-5 text-right">
-                      <div className="inline-flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleResetPassword(st.id)}
-                          title="Générer un nouveau mot de passe et imprimer la fiche"
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] text-xs font-semibold transition cursor-pointer"
+                {filteredStudents.map((st) => {
+                  const isVisible = Boolean(visiblePasswords[st.id]);
+                  return (
+                    <tr key={st.id} className="hover:bg-[#FAF9F5]/70 transition">
+                      <td className="py-3.5 px-5 font-bold text-[#143628]">
+                        {st.full_name}
+                      </td>
+                      <td className="py-3.5 px-5">
+                        <span className="font-mono text-xs px-2.5 py-1 rounded-lg bg-[#F7F4EB] border border-[#DFD8C8] text-[#143628]">
+                          {st.username || "—"}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-5">
+                        <div className="inline-flex items-center gap-1.5">
+                          <span className="font-mono text-xs px-2.5 py-1 rounded-lg bg-[#FAF9F5] border border-[#DFD8C8] text-[#143628]">
+                            {st.password
+                              ? isVisible
+                                ? st.password
+                                : "••••••••"
+                              : "Non défini"}
+                          </span>
+                          {st.password && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setVisiblePasswords((prev) => ({
+                                  ...prev,
+                                  [st.id]: !prev[st.id],
+                                }))
+                              }
+                              title={isVisible ? "Masquer" : "Afficher"}
+                              className="p-1 text-[#6B8277] hover:text-[#143628] cursor-pointer"
+                            >
+                              {isVisible ? (
+                                <EyeOff className="w-3.5 h-3.5" />
+                              ) : (
+                                <Eye className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-5">
+                        <select
+                          value={st.class_id || ""}
+                          onChange={(e) =>
+                            handleChangeStudentClass(st.id, e.target.value)
+                          }
+                          className="px-3 py-1.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-xs font-semibold text-[#143628] focus:outline-none focus:border-[#2D6A4F]"
                         >
-                          <KeyRound className="w-3.5 h-3.5" />
-                          <span>Fiche identifiants</span>
-                        </button>
+                          <option value="">Sans classe</option>
+                          {classes.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="py-3.5 px-5 text-right">
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenStudentCard(st)}
+                            title="Consulter, modifier ou télécharger la fiche PDF de l'élève"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] text-xs font-semibold transition cursor-pointer"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                            <span>Fiche identifiants</span>
+                          </button>
 
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteStudent(st.id)}
-                          title="Supprimer l'élève"
-                          className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 transition cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteStudent(st.id)}
+                            title="Supprimer l'élève"
+                            className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 transition cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1126,7 +1247,7 @@ export default function ClassesStudentsClient({
       </div>
 
       {/* =====================================================================
-          MODALE FICHE D'IDENTIFIANTS COPIABLE & IMPRIMABLE
+          MODALE FICHE D'IDENTIFIANTS ÉDITABLE, COPIABLE & PDF
          ===================================================================== */}
       <AnimatePresence>
         {credentialsModal.length > 0 && (
@@ -1135,16 +1256,16 @@ export default function ClassesStudentsClient({
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white rounded-3xl border border-[#DFD8C8] max-w-2xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden"
+              className="bg-white rounded-3xl border border-[#DFD8C8] max-w-2xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden"
             >
               {/* En-tête modale */}
-              <div className="p-5 sm:p-6 border-b border-[#EFECE2] flex items-center justify-between gap-4 no-print">
+              <div className="p-5 sm:p-6 border-b border-[#EFECE2] flex flex-wrap items-center justify-between gap-3 no-print">
                 <div>
                   <h3 className="text-lg font-bold text-[#143628]">
                     Fiche d&apos;identifiants élève ({credentialsModal.length})
                   </h3>
                   <p className="text-xs text-[#5C7469]">
-                    Copiez ou imprimez cette fiche pour la remettre directement à l&apos;élève.
+                    Modifiez l&apos;identifiant ou le mot de passe si besoin, puis téléchargez la fiche PDF.
                   </p>
                 </div>
 
@@ -1171,30 +1292,22 @@ export default function ClassesStudentsClient({
 
                   <button
                     type="button"
-                    disabled={downloadingPdf}
-                    onClick={async () => {
-                      setDownloadingPdf(true);
-                      try {
-                        await downloadStudentCredentialsPdf(
-                          credentialsModal,
-                          classMap
-                        );
-                      } finally {
-                        setDownloadingPdf(false);
-                      }
-                    }}
+                    disabled={downloadingPdf || savingCreds}
+                    onClick={handleDownloadModalPdf}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
                   >
                     <Download className="w-3.5 h-3.5" />
                     <span>
-                      {downloadingPdf ? "Création du PDF..." : "Télécharger PDF"}
+                      {downloadingPdf || savingCreds
+                        ? "Génération PDF..."
+                        : "Télécharger PDF"}
                     </span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => window.print()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] text-xs font-bold transition cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] text-xs font-bold transition cursor-pointer"
                   >
                     <Printer className="w-3.5 h-3.5" />
                     <span>Imprimer</span>
@@ -1210,7 +1323,20 @@ export default function ClassesStudentsClient({
                 </div>
               </div>
 
-              {/* Zone imprimable des cartes d'identifiants */}
+              {modalError && (
+                <div className="mx-6 mt-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium no-print">
+                  {modalError}
+                </div>
+              )}
+
+              {savedCredsBanner && (
+                <div className="mx-6 mt-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-center gap-2 no-print">
+                  <Check className="w-4 h-4 text-emerald-600" />
+                  <span>Identifiants enregistrés avec succès !</span>
+                </div>
+              )}
+
+              {/* Zone des cartes d'identifiants */}
               <div
                 id="printable-credentials"
                 className="p-6 overflow-y-auto space-y-4 bg-[#FAF9F5]"
@@ -1220,13 +1346,14 @@ export default function ClassesStudentsClient({
                   const classLabel = cred.classId
                     ? classMap.get(cred.classId) || "Non assignée"
                     : "Non assignée";
+                  const isEditable = Boolean(cred.id);
 
                   return (
                     <div
                       key={key}
-                      className="bg-white rounded-2xl border-2 border-dashed border-[#C6D4CD] p-5 space-y-3"
+                      className="bg-white rounded-2xl border-2 border-dashed border-[#C6D4CD] p-5 space-y-4"
                     >
-                      <div className="flex items-center justify-between gap-2 border-b border-[#EFECE2] pb-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE2] pb-2.5">
                         <div>
                           <span className="text-[11px] font-bold uppercase tracking-wider text-[#2D6A4F]">
                             Askit • Espace Élève
@@ -1239,42 +1366,116 @@ export default function ClassesStudentsClient({
                           </h4>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => handleCopyCredential(cred, key)}
-                          className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] text-xs font-semibold transition cursor-pointer"
-                        >
-                          {copiedId === key ? (
-                            <>
-                              <Check className="w-3.5 h-3.5 text-emerald-700" />
-                              <span>Copié !</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3.5 h-3.5" />
-                              <span>Copier</span>
-                            </>
+                        <div className="no-print flex items-center gap-2">
+                          {isEditable && (
+                            <button
+                              type="button"
+                              disabled={savingCreds}
+                              onClick={() =>
+                                handleSaveModalCredentials(cred, index, false)
+                              }
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                            >
+                              <Save className="w-3.5 h-3.5" />
+                              <span>
+                                {savingCreds ? "Sauvegarde..." : "Enregistrer"}
+                              </span>
+                            </button>
                           )}
-                        </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleCopyCredential(cred, key)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] text-xs font-semibold transition cursor-pointer"
+                          >
+                            {copiedId === key ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 text-emerald-700" />
+                                <span>Copié !</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>Copier</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                         <div className="p-3 rounded-xl bg-[#FAF9F5] border border-[#E5DFD0]">
-                          <p className="text-[#6B8277] mb-0.5">
-                            Nom d&apos;utilisateur
-                          </p>
-                          <p className="font-mono text-sm font-bold text-[#143628]">
-                            {cred.username}
-                          </p>
+                          <label className="block text-[#6B8277] mb-1 font-semibold">
+                            Nom d&apos;utilisateur (modifiable)
+                          </label>
+                          {isEditable ? (
+                            <input
+                              type="text"
+                              value={cred.username}
+                              onChange={(e) =>
+                                setCredentialsModal((prev) =>
+                                  prev.map((item, idx) =>
+                                    idx === index
+                                      ? { ...item, username: e.target.value }
+                                      : item
+                                  )
+                                )
+                              }
+                              className="w-full font-mono text-sm font-bold text-[#143628] bg-white px-2.5 py-1.5 rounded-lg border border-[#DFD8C8] focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
+                            />
+                          ) : (
+                            <p className="font-mono text-sm font-bold text-[#143628]">
+                              {cred.username}
+                            </p>
+                          )}
                         </div>
 
                         <div className="p-3 rounded-xl bg-[#FAF9F5] border border-[#E5DFD0]">
-                          <p className="text-[#6B8277] mb-0.5">
-                            Mot de passe provisoire
-                          </p>
-                          <p className="font-mono text-sm font-bold text-[#143628]">
-                            {cred.password}
-                          </p>
+                          <label className="block text-[#6B8277] mb-1 font-semibold">
+                            Mot de passe (modifiable)
+                          </label>
+                          {isEditable ? (
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={cred.password}
+                                placeholder="Saisir un mot de passe..."
+                                onChange={(e) =>
+                                  setCredentialsModal((prev) =>
+                                    prev.map((item, idx) =>
+                                      idx === index
+                                        ? { ...item, password: e.target.value }
+                                        : item
+                                    )
+                                  )
+                                }
+                                className="w-full font-mono text-sm font-bold text-[#143628] bg-white px-2.5 py-1.5 rounded-lg border border-[#DFD8C8] focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCredentialsModal((prev) =>
+                                    prev.map((item, idx) =>
+                                      idx === index
+                                        ? {
+                                            ...item,
+                                            password: generateClientPassword(),
+                                          }
+                                        : item
+                                    )
+                                  )
+                                }
+                                title="Générer un nouveau mot de passe"
+                                className="no-print p-2 rounded-lg bg-white hover:bg-[#F7F4EB] border border-[#DFD8C8] cursor-pointer shrink-0"
+                              >
+                                <RefreshCw className="w-3.5 h-3.5 text-[#143628]" />
+                              </button>
+                            </div>
+                          ) : (
+                            <p className="font-mono text-sm font-bold text-[#143628]">
+                              {cred.password}
+                            </p>
+                          )}
                         </div>
                       </div>
 

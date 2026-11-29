@@ -14,7 +14,7 @@ export default async function AdminClassesPage() {
       supabase.from("classes").select("*").order("name"),
       supabase
         .from("users")
-        .select("id, full_name, username, class_id, created_at")
+        .select("id, full_name, username, password, class_id, created_at")
         .eq("role", "ELEVE")
         .order("full_name"),
       supabase
