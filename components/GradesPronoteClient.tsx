@@ -19,9 +19,12 @@ import {
   Pencil,
   Save,
   Users,
+  Sparkles,
+  Loader2,
 } from "lucide-react";
 
 import SubjectSelect from "@/components/SubjectSelect";
+import AiRemarkInput from "@/components/AiRemarkInput";
 
 export interface GradeRecord {
   id: string;
@@ -203,6 +206,7 @@ export default function GradesPronoteClient({
   const [appreciations, setAppreciations] = useState<Record<string, string>>(
     {}
   );
+  const [batchRefiningBulletins, setBatchRefiningBulletins] = useState(false);
   const [publishingAvg, setPublishingAvg] = useState(false);
 
   const [errorMsg, setErrorMsg] = useState("");
@@ -535,6 +539,60 @@ export default function GradesPronoteClient({
     setDeliberationModal(type);
   }
 
+  async function handleBatchRefineBulletinAppreciations() {
+    if (!deliberationModal) return;
+    const entriesToRefine = studentRows
+      .map((row) => {
+        const avg =
+          deliberationModal === "MONTHLY"
+            ? row.computedMonthly
+            : row.computedTrimester;
+        const text = (appreciations[row.student.id] || "").trim();
+        if (avg === null || text.length < 3) return null;
+        return {
+          studentId: row.student.id,
+          studentName: row.student.full_name,
+          avg,
+          text,
+        };
+      })
+      .filter(Boolean) as {
+      studentId: string;
+      studentName: string;
+      avg: number;
+      text: string;
+    }[];
+
+    if (entriesToRefine.length === 0) return;
+
+    setBatchRefiningBulletins(true);
+    try {
+      await Promise.all(
+        entriesToRefine.map(async (item) => {
+          const res = await fetch("/api/ai/refine-remark", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              text: item.text,
+              context: "BULLETIN",
+              studentName: item.studentName,
+              scoreInfo: `${item.avg.toFixed(2)}/20`,
+            }),
+          });
+          const data = await res.json();
+          if (res.ok && typeof data.improvedText === "string") {
+            setAppreciations((prev) => ({
+              ...prev,
+              [item.studentId]: data.improvedText.trim(),
+            }));
+          }
+        })
+      );
+    } finally {
+      setBatchRefiningBulletins(false);
+    }
+  }
+
   async function handleConfirmDeliberation() {
     if (!deliberationModal) return;
 
@@ -616,7 +674,7 @@ export default function GradesPronoteClient({
             Mes notes & Bulletins
           </h1>
           <p className="text-sm text-[#5C7469] mt-1">
-            Saisissez vos évaluations (en laissant des cases vides si besoin), modifiez n&apos;importe quelle note après coup et délibérez les moyennes.
+            Saisissez vos évaluations, modifiez vos notes après coup et profitez de la correction + reformulation IA automatique sur toutes vos remarques.
           </p>
         </div>
 
@@ -701,7 +759,7 @@ export default function GradesPronoteClient({
                   </span>
                 </h2>
                 <p className="text-xs text-[#5C7469]">
-                  Vous pouvez laisser la case vide pour certains élèves (absents ou non corrigés) et revenir plus tard compléter ou modifier n&apos;importe quelle note.
+                  Dès que vous terminez d&apos;écrire un commentaire, l&apos;IA corrige automatiquement les fautes et reformule la remarque si nécessaire.
                 </p>
               </div>
               <button
@@ -907,7 +965,9 @@ export default function GradesPronoteClient({
                     <th className="py-3 px-4">Élève</th>
                     <th className="py-3 px-4">Statut</th>
                     <th className="py-3 px-4">Note (/ {entryMaxScore})</th>
-                    <th className="py-3 px-4">Commentaire / Appréciation</th>
+                    <th className="py-3 px-4 min-w-[270px]">
+                      Commentaire / Appréciation (Correction IA auto)
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFECE2] text-sm">
@@ -933,11 +993,14 @@ export default function GradesPronoteClient({
                           : null;
 
                       return (
-                        <tr key={st.id} className="hover:bg-[#FAF9F5]/60">
-                          <td className="py-2.5 px-4 font-bold text-[#143628]">
+                        <tr
+                          key={st.id}
+                          className="hover:bg-[#FAF9F5]/60 align-top"
+                        >
+                          <td className="py-3 px-4 font-bold text-[#143628]">
                             {st.full_name}
                           </td>
-                          <td className="py-2.5 px-4">
+                          <td className="py-3 px-4">
                             {hasNumericVal ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold">
                                 <CheckCircle2 className="w-3 h-3" />
@@ -976,16 +1039,23 @@ export default function GradesPronoteClient({
                             </div>
                           </td>
                           <td className="py-2.5 px-4">
-                            <input
-                              type="text"
+                            <AiRemarkInput
                               value={draftComments[st.id] ?? ""}
-                              onChange={(e) =>
+                              onChange={(newVal) =>
                                 setDraftComments((prev) => ({
                                   ...prev,
-                                  [st.id]: e.target.value,
+                                  [st.id]: newVal,
                                 }))
                               }
-                              placeholder="Bon travail, méthode à consolider..."
+                              context="GRADE"
+                              studentName={st.full_name}
+                              subject={entrySubject}
+                              scoreInfo={
+                                hasNumericVal
+                                  ? `${val}/${entryMaxScore}`
+                                  : undefined
+                              }
+                              placeholder="Écrivez votre remarque... (correction IA automatique)"
                               className="w-full px-3 py-1.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-xs text-[#4A6358]"
                             />
                           </td>
@@ -1345,12 +1415,13 @@ export default function GradesPronoteClient({
          ===================================================================== */}
       {activeTab === "HISTORY" && (
         <div className="space-y-6">
-          {/* Cartes des évaluations par classe pour compléter les cases vides */}
           {evaluationGroups.length > 0 && (
             <div className="bg-white rounded-3xl border border-[#E5DFD0] p-5 shadow-xs space-y-3">
               <h3 className="text-sm font-bold text-[#143628] flex items-center gap-2">
                 <Users className="w-4 h-4 text-[#2D6A4F]" />
-                <span>Devoirs & Évaluations par classe (compléter ou modifier)</span>
+                <span>
+                  Devoirs & Évaluations par classe (compléter ou modifier)
+                </span>
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                 {evaluationGroups.map((g) => {
@@ -1607,13 +1678,20 @@ export default function GradesPronoteClient({
 
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1">
-                    Commentaire / Appréciation
+                    Commentaire / Appréciation (Correction & reformulation IA)
                   </label>
-                  <input
-                    type="text"
+                  <AiRemarkInput
+                    context="GRADE"
                     value={singleComment}
-                    onChange={(e) => setSingleComment(e.target.value)}
-                    placeholder="Commentaire sur la copie..."
+                    onChange={setSingleComment}
+                    studentName={
+                      students.find(
+                        (s) => s.id === editingSingleGrade.student_id
+                      )?.full_name
+                    }
+                    subject={singleSubject}
+                    scoreInfo={`${singleScore}/${singleMaxScore}`}
+                    placeholder="Commentaire sur la copie... (corrigé automatiquement)"
                     className="w-full px-3.5 py-2 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-xs"
                   />
                 </div>
@@ -1671,9 +1749,9 @@ export default function GradesPronoteClient({
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white rounded-3xl border border-[#DFD8C8] max-w-3xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden"
+              className="bg-white rounded-3xl border border-[#DFD8C8] max-w-4xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden"
             >
-              <div className="p-5 sm:p-6 border-b border-[#EFECE2] flex items-center justify-between gap-4">
+              <div className="p-5 sm:p-6 border-b border-[#EFECE2] flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <span className="text-[11px] font-bold uppercase tracking-wider text-[#2D6A4F]">
                     Délibération & Publication Bulletin
@@ -1685,18 +1763,38 @@ export default function GradesPronoteClient({
                   </h3>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setDeliberationModal(null)}
-                  className="p-2 rounded-xl text-[#6B8277] hover:bg-[#F7F4EB] cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={batchRefiningBulletins}
+                    onClick={handleBatchRefineBulletinAppreciations}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#E6F2EC] hover:bg-[#D4E9DE] border border-[#B9D8C8] text-[#143628] text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                  >
+                    {batchRefiningBulletins ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5 text-[#2D6A4F]" />
+                    )}
+                    <span>
+                      {batchRefiningBulletins
+                        ? "Reformulation IA..."
+                        : "Corriger tout avec l'IA"}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setDeliberationModal(null)}
+                    className="p-2 rounded-xl text-[#6B8277] hover:bg-[#F7F4EB] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
 
               <div className="p-6 overflow-y-auto space-y-4 bg-[#FAF9F5]">
                 <p className="text-xs text-[#5C7469]">
-                  Vérifiez les moyennes pondérées calculées automatiquement sur 20 et ajoutez une appréciation avant de les verrouiller sur l&apos;espace élève :
+                  Écrivez vos appréciations pour le bulletin : dès que vous terminez d&apos;écrire, l&apos;IA corrige automatiquement les fautes d&apos;orthographe et reformule la remarque de manière professionnelle si besoin.
                 </p>
 
                 <div className="bg-white rounded-2xl border border-[#E5DFD0] overflow-hidden">
@@ -1707,8 +1805,8 @@ export default function GradesPronoteClient({
                         <th className="py-3 px-4 text-center">
                           Moyenne calculée (/20)
                         </th>
-                        <th className="py-3 px-4">
-                          Appréciation du conseil / prof
+                        <th className="py-3 px-4 min-w-[300px]">
+                          Appréciation du bulletin (Correction IA auto)
                         </th>
                       </tr>
                     </thead>
@@ -1720,11 +1818,11 @@ export default function GradesPronoteClient({
                             : row.computedTrimester;
 
                         return (
-                          <tr key={row.student.id}>
-                            <td className="py-3 px-4 font-bold text-[#143628]">
+                          <tr key={row.student.id} className="align-top">
+                            <td className="py-3.5 px-4 font-bold text-[#143628]">
                               {row.student.full_name}
                             </td>
-                            <td className="py-3 px-4 text-center">
+                            <td className="py-3.5 px-4 text-center">
                               <span
                                 className={`px-3 py-1 rounded-xl text-xs font-extrabold ${scoreColorClass(
                                   avg
@@ -1735,21 +1833,27 @@ export default function GradesPronoteClient({
                                   : "Aucune note"}
                               </span>
                             </td>
-                            <td className="py-3 px-4">
-                              <input
-                                type="text"
+                            <td className="py-2.5 px-4">
+                              <AiRemarkInput
                                 disabled={avg === null}
                                 value={appreciations[row.student.id] || ""}
-                                onChange={(e) =>
+                                onChange={(newVal) =>
                                   setAppreciations((prev) => ({
                                     ...prev,
-                                    [row.student.id]: e.target.value,
+                                    [row.student.id]: newVal,
                                   }))
+                                }
+                                context="BULLETIN"
+                                studentName={row.student.full_name}
+                                scoreInfo={
+                                  avg !== null
+                                    ? `${avg.toFixed(2)}/20`
+                                    : undefined
                                 }
                                 placeholder={
                                   avg === null
                                     ? "En attente de notes"
-                                    : "ex: Trimestre très sérieux, continuez ainsi."
+                                    : "Écrivez votre appréciation... (corrigée et reformulée par l'IA)"
                                 }
                                 className="w-full px-3 py-1.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-xs disabled:opacity-40"
                               />
