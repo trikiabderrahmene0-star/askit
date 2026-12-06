@@ -4,12 +4,16 @@ import { useState, useEffect, useRef, useMemo } from "react";
 import {
   Send,
   MessageSquare,
-  CheckCheck,
   Megaphone,
   UserCheck,
   AlertCircle,
   CheckCircle2,
   RefreshCw,
+  ImagePlus,
+  X,
+  Pencil,
+  Trash2,
+  Check,
 } from "lucide-react";
 
 export interface StudentMessageRecord {
@@ -19,6 +23,7 @@ export interface StudentMessageRecord {
   class_id?: string | null;
   subject?: string | null;
   content: string;
+  image_url?: string | null;
   is_read: boolean;
   is_announcement?: boolean;
   created_at: string;
@@ -36,6 +41,42 @@ interface StudentMessagesClientProps {
   initialMessages: StudentMessageRecord[];
 }
 
+async function compressImageFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Lecture impossible"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Image invalide"));
+      img.onload = () => {
+        const maxDim = 1280;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(String(reader.result));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL("image/jpeg", 0.82));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export default function StudentMessagesClient({
   currentUserId,
   studentClassId,
@@ -48,10 +89,20 @@ export default function StudentMessagesClient({
     teachers[0]?.id || ""
   );
 
-  // Formulaire simple : Objet + Message
+  // Formulaire : Objet + Message + Photo
   const [subject, setSubject] = useState("");
   const [content, setContent] = useState("");
+  const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Édition / suppression de ses propres messages
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingContent, setEditingContent] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  // Lightbox photo
+  const [lightboxImage, setLightboxImage] = useState<string | null>(null);
 
   const [errorMsg, setErrorMsg] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
@@ -65,7 +116,6 @@ export default function StudentMessagesClient({
     [teachers]
   );
 
-  // Défilement automatique uniquement lorsqu'un nouveau message arrive ou est envoyé
   useEffect(() => {
     if (messages.length > prevCountRef.current) {
       bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -73,12 +123,11 @@ export default function StudentMessagesClient({
     prevCountRef.current = messages.length;
   }, [messages.length]);
 
-  // Défilement initial en bas du fil à l'ouverture
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "auto" });
   }, []);
 
-  // Synchronisation en temps réel toutes les 4 secondes (si onglet visible)
+  // Synchronisation en temps réel toutes les 4 secondes
   useEffect(() => {
     async function pollMessages() {
       if (typeof document !== "undefined" && document.hidden) return;
@@ -92,7 +141,7 @@ export default function StudentMessagesClient({
           setMessages(data.messages);
         }
       } catch {
-        // Silence en cas de micro-coupure réseau
+        // Silence
       }
     }
 
@@ -117,9 +166,41 @@ export default function StudentMessagesClient({
     }
   }
 
+  async function handlePickImage(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setErrorMsg("Sélectionne uniquement une image (JPG, PNG, WebP...).");
+      return;
+    }
+    try {
+      const dataUrl = await compressImageFile(file);
+      setAttachedImage(dataUrl);
+    } catch {
+      setErrorMsg("Impossible de charger cette photo.");
+    }
+  }
+
+  async function handlePasteImage(e: React.ClipboardEvent) {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of Array.from(items)) {
+      if (item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          const dataUrl = await compressImageFile(file);
+          setAttachedImage(dataUrl);
+        }
+        break;
+      }
+    }
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!content.trim() || sending) return;
+    if ((!content.trim() && !attachedImage) || sending) return;
 
     if (!selectedTeacherId) {
       setErrorMsg("Aucun professeur disponible pour recevoir le message.");
@@ -140,6 +221,7 @@ export default function StudentMessagesClient({
           classId: studentClassId,
           subject: subject.trim(),
           content: content.trim(),
+          imageUrl: attachedImage,
         }),
       });
 
@@ -150,6 +232,7 @@ export default function StudentMessagesClient({
         setMessages((prev) => [...prev, ...(data.messages || [])]);
         setSubject("");
         setContent("");
+        setAttachedImage(null);
         setSuccessMsg("Message envoyé à ton professeur.");
         setTimeout(() => setSuccessMsg(""), 3000);
       }
@@ -160,8 +243,39 @@ export default function StudentMessagesClient({
     }
   }
 
+  async function handleSaveEdit(messageId: string) {
+    setSavingEdit(true);
+    try {
+      const res = await fetch("/api/messages", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messageId, content: editingContent }),
+      });
+      const data = await res.json();
+      if (res.ok && data.message) {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === messageId ? data.message : m))
+        );
+        setEditingMsgId(null);
+      }
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function handleDeleteOwnMessage(messageId: string) {
+    const res = await fetch(`/api/messages?id=${messageId}`, {
+      method: "DELETE",
+    });
+    if (res.ok) {
+      setMessages((prev) => prev.filter((m) => m.id !== messageId));
+    }
+  }
+
   const activeTeacherName =
-    teacherMap.get(selectedTeacherId) || teachers[0]?.full_name || "Mon professeur";
+    teacherMap.get(selectedTeacherId) ||
+    teachers[0]?.full_name ||
+    "Mon professeur";
 
   return (
     <div className="space-y-6 pb-12">
@@ -172,7 +286,7 @@ export default function StudentMessagesClient({
             Contacter mon prof
           </h1>
           <p className="text-sm text-[#5C7469] mt-1">
-            Pose une question sur un cours, un exercice ou un examen et suis les réponses en direct.
+            Pose une question sur un cours ou un exercice et joins une photo de ton brouillon si besoin.
           </p>
         </div>
 
@@ -196,11 +310,8 @@ export default function StudentMessagesClient({
         </div>
       )}
 
-      {/* =====================================================================
-          MISE EN PAGE INTÉGRÉE : FORMULAIRE (GAUCHE) + FIL DE DISCUSSION (DROITE)
-         ===================================================================== */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* COLONNE GAUCHE : FORMULAIRE SIMPLE (OBJET + MESSAGE) */}
+        {/* COLONNE GAUCHE : FORMULAIRE */}
         <form
           onSubmit={handleSubmit}
           className="lg:col-span-5 bg-white rounded-3xl border border-[#E5DFD0] p-6 shadow-xs space-y-5"
@@ -219,7 +330,6 @@ export default function StudentMessagesClient({
             </div>
           </div>
 
-          {/* Sélecteur affiché uniquement s'il y a plusieurs professeurs */}
           {teachers.length > 1 && (
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
@@ -239,7 +349,6 @@ export default function StudentMessagesClient({
             </div>
           )}
 
-          {/* Champ Objet */}
           <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
               Objet
@@ -253,24 +362,61 @@ export default function StudentMessagesClient({
             />
           </div>
 
-          {/* Champ Message */}
           <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
-              Message *
+              Message
             </label>
             <textarea
-              rows={6}
-              required
+              rows={5}
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              placeholder="Écris ta question ou ton message ici..."
+              onPaste={handlePasteImage}
+              placeholder="Écris ta question ici (ou colle directement une photo de ton exercice)..."
               className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm text-[#143628] focus:outline-none focus:ring-2 focus:ring-[#2D6A4F] resize-none"
             />
           </div>
 
+          {/* Joindre une photo */}
+          <div className="space-y-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handlePickImage}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#FAF9F5] hover:bg-[#E6F2EC] border border-[#DFD8C8] text-xs font-semibold text-[#143628] transition cursor-pointer"
+            >
+              <ImagePlus className="w-4 h-4 text-[#2D6A4F]" />
+              <span>
+                {attachedImage ? "Changer la photo" : "Joindre une photo"}
+              </span>
+            </button>
+
+            {attachedImage && (
+              <div className="relative inline-block ml-3 align-middle">
+                <img
+                  src={attachedImage}
+                  alt="Aperçu"
+                  className="h-20 rounded-xl border border-[#DFD8C8] object-cover"
+                />
+                <button
+                  type="button"
+                  onClick={() => setAttachedImage(null)}
+                  className="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-red-600 text-white flex items-center justify-center shadow cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+
           <button
             type="submit"
-            disabled={sending || !content.trim()}
+            disabled={sending || (!content.trim() && !attachedImage)}
             className="w-full py-3 px-5 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-sm font-bold shadow-md shadow-[#143628]/20 flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-45"
           >
             <Send className="w-4 h-4" />
@@ -278,9 +424,8 @@ export default function StudentMessagesClient({
           </button>
         </form>
 
-        {/* COLONNE DROITE : FIL DE DISCUSSION INTÉGRÉ */}
-        <section className="lg:col-span-7 bg-white rounded-3xl border border-[#E5DFD0] shadow-xs overflow-hidden flex flex-col h-[600px]">
-          {/* En-tête du fil */}
+        {/* COLONNE DROITE : FIL DE DISCUSSION */}
+        <section className="lg:col-span-7 bg-white rounded-3xl border border-[#E5DFD0] shadow-xs overflow-hidden flex flex-col h-[620px]">
           <div className="p-4 sm:px-6 bg-[#FAF9F5] border-b border-[#EFECE2] flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <div className="w-9 h-9 rounded-xl bg-[#143628] text-white flex items-center justify-center">
@@ -310,7 +455,6 @@ export default function StudentMessagesClient({
             </button>
           </div>
 
-          {/* Zone défilante des messages */}
           <div className="flex-1 p-5 sm:p-6 overflow-y-auto space-y-4 bg-[#FAF9F5]/40">
             {messages.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-3">
@@ -330,11 +474,12 @@ export default function StudentMessagesClient({
                 const senderLabel = isMine
                   ? "Moi"
                   : teacherMap.get(msg.sender_id) || "Professeur";
+                const isEditingThis = editingMsgId === msg.id;
 
                 return (
                   <div
                     key={msg.id}
-                    className={`flex flex-col ${
+                    className={`group flex flex-col ${
                       isMine ? "items-end" : "items-start"
                     }`}
                   >
@@ -343,14 +488,14 @@ export default function StudentMessagesClient({
                     </span>
 
                     <div
-                      className={`max-w-[85%] sm:max-w-[78%] rounded-2xl p-4 shadow-2xs space-y-1.5 ${
+                      className={`max-w-[85%] sm:max-w-[78%] rounded-2xl p-4 shadow-2xs space-y-2 ${
                         isMine
                           ? "bg-[#143628] text-white rounded-br-sm"
                           : "bg-white border border-[#E5DFD0] text-[#143628] rounded-bl-sm"
                       }`}
                     >
                       {msg.is_announcement && (
-                        <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-bold mb-1">
+                        <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-bold">
                           <Megaphone className="w-3 h-3" />
                           <span>Annonce de classe</span>
                         </div>
@@ -366,12 +511,55 @@ export default function StudentMessagesClient({
                         </p>
                       )}
 
-                      <p className="text-sm leading-relaxed whitespace-pre-wrap">
-                        {msg.content}
-                      </p>
+                      {msg.image_url && (
+                        <img
+                          src={msg.image_url}
+                          alt="Photo jointe"
+                          onClick={() =>
+                            setLightboxImage(msg.image_url || null)
+                          }
+                          className="max-h-60 rounded-xl object-contain border border-black/10 cursor-zoom-in bg-black/5"
+                        />
+                      )}
 
+                      {isEditingThis ? (
+                        <div className="space-y-2">
+                          <textarea
+                            rows={2}
+                            value={editingContent}
+                            onChange={(e) => setEditingContent(e.target.value)}
+                            className="w-full px-3 py-1.5 rounded-xl bg-white text-[#143628] text-sm border border-[#DFD8C8] focus:outline-none"
+                          />
+                          <div className="flex justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditingMsgId(null)}
+                              className="px-2.5 py-1 rounded-lg bg-white/15 text-white text-[11px] cursor-pointer"
+                            >
+                              Annuler
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingEdit}
+                              onClick={() => handleSaveEdit(msg.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#A7D7C5] text-[#143628] text-[11px] font-bold cursor-pointer"
+                            >
+                              <Check className="w-3 h-3" />
+                              <span>OK</span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        msg.content && (
+                          <p className="text-sm leading-relaxed whitespace-pre-wrap">
+                            {msg.content}
+                          </p>
+                        )
+                      )}
+
+                      {/* Horodatage uniquement : aucun indicateur "Vu" visible côté élève */}
                       <div
-                        className={`flex items-center justify-end gap-1.5 text-[10px] pt-1 ${
+                        className={`flex items-center justify-between gap-3 text-[10px] pt-1 ${
                           isMine ? "text-white/70" : "text-[#6B8277]"
                         }`}
                       >
@@ -383,12 +571,29 @@ export default function StudentMessagesClient({
                             minute: "2-digit",
                           })}
                         </span>
-                        {isMine && (
-                          <CheckCheck
-                            className={`w-3.5 h-3.5 ${
-                              msg.is_read ? "text-[#A7D7C5]" : "text-white/50"
-                            }`}
-                          />
+
+                        {isMine && !isEditingThis && (
+                          <div className="inline-flex items-center gap-1.5 opacity-80 group-hover:opacity-100 transition">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingMsgId(msg.id);
+                                setEditingContent(msg.content);
+                              }}
+                              title="Modifier mon message"
+                              className="p-1 rounded hover:bg-white/15 cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteOwnMessage(msg.id)}
+                              title="Supprimer mon message"
+                              className="p-1 rounded hover:bg-red-500/30 text-red-200 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
                         )}
                       </div>
                     </div>
@@ -400,6 +605,27 @@ export default function StudentMessagesClient({
           </div>
         </section>
       </div>
+
+      {/* Lightbox photo plein écran */}
+      {lightboxImage && (
+        <div
+          onClick={() => setLightboxImage(null)}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 cursor-zoom-out"
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxImage(null)}
+            className="absolute top-5 right-5 p-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={lightboxImage}
+            alt="Photo agrandie"
+            className="max-w-full max-h-[88vh] rounded-2xl shadow-2xl object-contain"
+          />
+        </div>
+      )}
     </div>
   );
 }
