@@ -25,8 +25,13 @@ import {
   Pencil,
   Save,
   X,
+  SlidersHorizontal,
 } from "lucide-react";
 import SubjectSelect from "@/components/SubjectSelect";
+import {
+  PRECISION_OPTIONS,
+  type PrecisionLevel,
+} from "@/lib/answer-evaluation";
 
 export interface QuestionItem {
   id: string;
@@ -39,6 +44,7 @@ export interface QuestionItem {
   prompt: string;
   options: string[];
   correctAnswers: string[];
+  precisionLevel?: PrecisionLevel;
   explanation: string;
   points: number;
 }
@@ -85,8 +91,8 @@ const QUESTION_TYPE_OPTIONS: { id: QuestionItem["type"]; label: string }[] = [
   { id: "QCM_UNIQUE", label: "QCM (Choix unique)" },
   { id: "QCM_MULTIPLE", label: "QCM (Choix multiple)" },
   { id: "VRAI_FAUX", label: "Vrai / Faux" },
-  { id: "REPONSE_COURTE", label: "Réponse courte" },
-  { id: "TEXTE_A_TROUS", label: "Texte à trous" },
+  { id: "REPONSE_COURTE", label: "Réponse courte (écrite)" },
+  { id: "TEXTE_A_TROUS", label: "Texte à trous (écrit)" },
 ];
 
 const DIFFICULTIES = ["Facile", "Intermédiaire", "Difficile", "Adaptatif"];
@@ -112,6 +118,8 @@ export default function TrainingStudioClient({
   const [difficulty, setDifficulty] = useState("Intermédiaire");
   const [exerciseType, setExerciseType] = useState("MIXTE");
   const [questionCount, setQuestionCount] = useState(5);
+  const [defaultPrecision, setDefaultPrecision] =
+    useState<PrecisionLevel>("SOUPLE");
 
   // Instructions & Ancrage cours
   const [instructions, setInstructions] = useState("");
@@ -145,6 +153,7 @@ export default function TrainingStudioClient({
     setDifficulty("Intermédiaire");
     setExerciseType("MIXTE");
     setQuestionCount(5);
+    setDefaultPrecision("SOUPLE");
     setInstructions("");
     setSourceContent("");
     setTargetType("CLASSES");
@@ -172,9 +181,7 @@ export default function TrainingStudioClient({
     );
     setInstructions(item.instructions || "");
     setSourceContent(item.source_content || "");
-    setTargetType(
-      item.target_type === "STUDENTS" ? "STUDENTS" : "CLASSES"
-    );
+    setTargetType(item.target_type === "STUDENTS" ? "STUDENTS" : "CLASSES");
     setSelectedTargets(
       Array.isArray(item.target_ids) ? [...item.target_ids] : []
     );
@@ -202,17 +209,35 @@ export default function TrainingStudioClient({
         type: q.type || "QCM_UNIQUE",
         prompt: q.prompt || "",
         options: Array.isArray(q.options) ? [...q.options] : [],
-        correctAnswers: Array.isArray(q.correctAnswers)
-          ? [...q.correctAnswers]
-          : [],
+        correctAnswers:
+          Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0
+            ? [...q.correctAnswers]
+            : [""],
+        precisionLevel: q.precisionLevel || "SOUPLE",
         explanation: q.explanation || "",
         points: Number(q.points) || 1,
       })
     );
 
+    const firstWritten = clonedQuestions.find(
+      (q) => q.type === "REPONSE_COURTE" || q.type === "TEXTE_A_TROUS"
+    );
+    setDefaultPrecision(firstWritten?.precisionLevel || "SOUPLE");
+
     setQuestions(clonedQuestions);
     setErrorMsg("");
     setStudioOpen(true);
+  }
+
+  function applyGlobalPrecision(level: PrecisionLevel) {
+    setDefaultPrecision(level);
+    setQuestions((prev) =>
+      prev.map((q) =>
+        q.type === "REPONSE_COURTE" || q.type === "TEXTE_A_TROUS"
+          ? { ...q, precisionLevel: level }
+          : q
+      )
+    );
   }
 
   function toggleTarget(id: string) {
@@ -250,7 +275,11 @@ export default function TrainingStudioClient({
       if (!res.ok) {
         setErrorMsg(data.error || "Erreur lors de la génération");
       } else {
-        setQuestions(data.questions || []);
+        const enriched = (data.questions || []).map((q: QuestionItem) => ({
+          ...q,
+          precisionLevel: defaultPrecision,
+        }));
+        setQuestions(enriched);
         if (!title.trim()) {
           setTitle(
             isExam ? `Examen — ${subject}` : `Entraînement — ${subject}`
@@ -286,7 +315,10 @@ export default function TrainingStudioClient({
 
       const data = await res.json();
       if (res.ok && data.questions?.[0]) {
-        const replacement = data.questions[0];
+        const replacement = {
+          ...data.questions[0],
+          precisionLevel: defaultPrecision,
+        };
         setQuestions((prev) =>
           prev.map((item) => (item.id === qId ? replacement : item))
         );
@@ -339,7 +371,9 @@ export default function TrainingStudioClient({
           ...q,
           type: newType,
           options: [],
-          correctAnswers: [q.correctAnswers[0] || ""],
+          correctAnswers:
+            q.correctAnswers.length > 0 ? q.correctAnswers : [""],
+          precisionLevel: q.precisionLevel || defaultPrecision,
         };
       })
     );
@@ -408,13 +442,48 @@ export default function TrainingStudioClient({
     );
   }
 
+  // Gestion des réponses multiples acceptées pour REPONSE_COURTE / TEXTE_A_TROUS
+  function updateAcceptedAnswer(qId: string, ansIdx: number, val: string) {
+    setQuestions((prev) =>
+      prev.map((q) => {
+        if (q.id !== qId) return q;
+        const next = [...q.correctAnswers];
+        next[ansIdx] = val;
+        return { ...q, correctAnswers: next };
+      })
+    );
+  }
+
+  function addAcceptedAnswer(qId: string) {
+    setQuestions((prev) =>
+      prev.map((q) =>
+        q.id === qId
+          ? { ...q, correctAnswers: [...q.correctAnswers, ""] }
+          : q
+      )
+    );
+  }
+
+  function removeAcceptedAnswer(qId: string, ansIdx: number) {
+    setQuestions((prev) =>
+      prev.map((q) => {
+        if (q.id !== qId || q.correctAnswers.length <= 1) return q;
+        return {
+          ...q,
+          correctAnswers: q.correctAnswers.filter((_, idx) => idx !== ansIdx),
+        };
+      })
+    );
+  }
+
   function addManualQuestion() {
     const newQ: QuestionItem = {
       id: `manual_${Date.now()}`,
-      type: "QCM_UNIQUE",
+      type: "REPONSE_COURTE",
       prompt: "Nouvelle question...",
-      options: ["Choix A", "Choix B", "Choix C", "Choix D"],
-      correctAnswers: ["Choix A"],
+      options: [],
+      correctAnswers: [""],
+      precisionLevel: defaultPrecision,
       explanation: "Explication pédagogique...",
       points: 2,
     };
@@ -427,9 +496,25 @@ export default function TrainingStudioClient({
       return;
     }
     if (questions.length === 0) {
-      setErrorMsg("Générez ou ajoutez au moins une question avant d'enregistrer.");
+      setErrorMsg(
+        "Générez ou ajoutez au moins une question avant d'enregistrer."
+      );
       return;
     }
+
+    const cleanedQuestions = questions.map((q) => {
+      if (q.type === "REPONSE_COURTE" || q.type === "TEXTE_A_TROUS") {
+        const filtered = q.correctAnswers
+          .map((a) => String(a || "").trim())
+          .filter(Boolean);
+        return {
+          ...q,
+          correctAnswers: filtered.length > 0 ? filtered : [""],
+          precisionLevel: q.precisionLevel || defaultPrecision,
+        };
+      }
+      return q;
+    });
 
     setPublishing(true);
     setErrorMsg("");
@@ -455,7 +540,7 @@ export default function TrainingStudioClient({
           timerMode,
           timerValue: timerMode === "NONE" ? 0 : Number(timerValue) || 0,
           resultRelease,
-          questions,
+          questions: cleanedQuestions,
         }),
       });
 
@@ -470,7 +555,10 @@ export default function TrainingStudioClient({
         setSessions((prev) =>
           prev.map((s) =>
             s.id === editingSessionId
-              ? { ...data.assessment, submissions_count: s.submissions_count || 0 }
+              ? {
+                  ...data.assessment,
+                  submissions_count: s.submissions_count || 0,
+                }
               : s
           )
         );
@@ -515,7 +603,7 @@ export default function TrainingStudioClient({
   }
 
   // =========================================================================
-  // VUE 1 : LISTE DES SESSIONS (ENTRAÎNEMENT OU EXAMEN)
+  // VUE 1 : LISTE DES SESSIONS
   // =========================================================================
   if (!studioOpen) {
     return (
@@ -527,8 +615,8 @@ export default function TrainingStudioClient({
             </h1>
             <p className="text-sm text-[#5C7469] mt-1">
               {isExam
-                ? "Évaluations officielles à tentative unique, sauvegarde anti-coupure et synchronisation directe avec le bulletin."
-                : "Créez des exercices interactifs ancrés sur vos cours, modifiez-les à tout moment et testez le rendu élève."}
+                ? "Évaluations officielles à tentative unique, correction tolérante configurable et synchronisation avec le bulletin."
+                : "Créez des exercices interactifs avec réponses multiples acceptées et niveau de précision réglable."}
             </p>
           </div>
 
@@ -573,7 +661,7 @@ export default function TrainingStudioClient({
             <p className="text-sm text-[#5C7469] max-w-md mx-auto mt-1 mb-6">
               {isExam
                 ? "Créez votre premier examen noté. Dès qu'un élève valide sa copie, sa note s'ajoute automatiquement à son bulletin."
-                : "Cliquez sur « Nouvelle session » pour générer des QCM, textes à trous ou exercices mixtes directement depuis votre cours."}
+                : "Cliquez sur « Nouvelle session » pour générer des QCM, textes à trous ou exercices écrits."}
             </p>
             <button
               onClick={() => {
@@ -660,7 +748,7 @@ export default function TrainingStudioClient({
                     <button
                       type="button"
                       onClick={() => startEditSession(item)}
-                      title="Modifier le temps, les paramètres, les questions et les choix"
+                      title="Modifier le temps, les paramètres, les questions et les réponses"
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F7F4EB] hover:bg-[#E5DFD0] text-[#143628] text-xs font-semibold transition cursor-pointer"
                     >
                       <Pencil className="w-3.5 h-3.5" />
@@ -693,7 +781,7 @@ export default function TrainingStudioClient({
   }
 
   // =========================================================================
-  // VUE 2 : STUDIO DE CRÉATION & ÉDITION COMPLÈTE
+  // VUE 2 : STUDIO DE CRÉATION & ÉDITION
   // =========================================================================
   const isEditing = Boolean(editingSessionId);
 
@@ -721,11 +809,7 @@ export default function TrainingStudioClient({
                 : "Studio de création — Entraînement"}
             </h1>
             <p className="text-xs text-[#5C7469]">
-              {isEditing
-                ? "Modifiez la durée, le barème, les destinataires, les questions ou les choix, puis enregistrez."
-                : isExam
-                ? "Tentative unique • Sauvegarde auto • Synchronisation bulletin automatique"
-                : "Paramétrez, générez sur votre cours, éditez chaque question et publiez."}
+              Définissez les réponses multiples acceptées et le degré de précision de correction pour les questions écrites.
             </p>
           </div>
         </div>
@@ -872,6 +956,46 @@ export default function TrainingStudioClient({
                 })}
               </div>
             </div>
+
+            {/* DEGRÉ DE PRÉCISION GLOBAL POUR LES RÉPONSES ÉCRITES */}
+            <div className="p-4 rounded-2xl bg-[#FAF9F5] border border-[#DFD8C8] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#143628]">
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#2D6A4F]" />
+                  <span>Degré de précision des réponses écrites</span>
+                </label>
+                <span className="text-[11px] font-semibold text-[#2D6A4F]">
+                  Appliqué à toutes les questions écrites
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {PRECISION_OPTIONS.map((opt) => {
+                  const active = defaultPrecision === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => applyGlobalPrecision(opt.id)}
+                      className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                        active
+                          ? "bg-[#143628] text-white border-[#143628]"
+                          : "bg-white text-[#143628] border-[#DFD8C8] hover:border-[#2D6A4F]"
+                      }`}
+                    >
+                      {opt.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p className="text-xs text-[#5C7469]">
+                {
+                  PRECISION_OPTIONS.find((o) => o.id === defaultPrecision)
+                    ?.description
+                }
+              </p>
+            </div>
           </div>
 
           <div className="bg-white rounded-2xl border border-[#E5DFD0] p-6 space-y-5 shadow-xs">
@@ -997,7 +1121,6 @@ export default function TrainingStudioClient({
               </div>
             </div>
 
-            {/* Barème + Coefficient (en mode Examen) */}
             <div className="space-y-3">
               <div>
                 <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
@@ -1045,7 +1168,6 @@ export default function TrainingStudioClient({
               )}
             </div>
 
-            {/* Chronomètre / Temps */}
             <div className="space-y-2">
               <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#143628]">
                 <Clock className="w-3.5 h-3.5 text-[#2D6A4F]" />
@@ -1177,10 +1299,10 @@ export default function TrainingStudioClient({
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#EFECE2] pb-4">
               <div>
                 <h2 className="text-xl font-bold text-[#143628]">
-                  Édition des questions & choix ({questions.length} questions)
+                  Édition des questions & réponses ({questions.length} questions)
                 </h2>
                 <p className="text-xs text-[#5C7469]">
-                  Modifiez chaque énoncé, ajoutez ou supprimez des choix de réponses, changez la bonne réponse ou ajustez les points.
+                  Pour chaque question écrite, ajoutez plusieurs réponses acceptées et choisissez le degré de précision voulu.
                 </p>
               </div>
 
@@ -1199,6 +1321,10 @@ export default function TrainingStudioClient({
                 const isRegenerating = regeneratingId === q.id;
                 const isMultipleChoice =
                   q.type === "QCM_UNIQUE" || q.type === "QCM_MULTIPLE";
+                const isWrittenQuestion =
+                  q.type === "REPONSE_COURTE" || q.type === "TEXTE_A_TROUS";
+                const currentPrecision: PrecisionLevel =
+                  q.precisionLevel || defaultPrecision;
 
                 return (
                   <div
@@ -1226,6 +1352,32 @@ export default function TrainingStudioClient({
                             </option>
                           ))}
                         </select>
+
+                        {/* Sélecteur de précision individuel sur chaque question écrite */}
+                        {isWrittenQuestion && (
+                          <div className="inline-flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-lg border border-[#DFD8C8]">
+                            <SlidersHorizontal className="w-3.5 h-3.5 text-[#2D6A4F]" />
+                            <span className="text-[11px] font-semibold text-[#5C7469]">
+                              Précision :
+                            </span>
+                            <select
+                              value={currentPrecision}
+                              onChange={(e) =>
+                                updateQuestion(q.id, {
+                                  precisionLevel: e.target
+                                    .value as PrecisionLevel,
+                                })
+                              }
+                              className="text-xs font-bold text-[#143628] bg-transparent focus:outline-none cursor-pointer"
+                            >
+                              {PRECISION_OPTIONS.map((opt) => (
+                                <option key={opt.id} value={opt.id}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-2">
@@ -1357,22 +1509,70 @@ export default function TrainingStudioClient({
                       </div>
                     )}
 
-                    {(q.type === "REPONSE_COURTE" ||
-                      q.type === "TEXTE_A_TROUS") && (
-                      <div>
-                        <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5C7469] mb-1">
-                          Réponse exacte attendue
-                        </label>
-                        <input
-                          type="text"
-                          value={q.correctAnswers[0] || ""}
-                          onChange={(e) =>
-                            updateQuestion(q.id, {
-                              correctAnswers: [e.target.value],
-                            })
-                          }
-                          className="w-full px-3.5 py-2 rounded-xl bg-[#E6F2EC] border border-[#2D6A4F] text-sm font-semibold text-[#143628]"
-                        />
+                    {/* RÉPONSES MULTIPLES ACCEPTÉES POUR QUESTIONS ÉCRITES */}
+                    {isWrittenQuestion && (
+                      <div className="space-y-2.5 p-3.5 rounded-xl bg-white border border-[#DFD8C8]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <label className="block text-[11px] font-bold uppercase tracking-wider text-[#143628]">
+                              Réponse(s) acceptée(s) ({q.correctAnswers.length})
+                            </label>
+                            <p className="text-[11px] text-[#6B8277]">
+                              Si l&apos;élève saisit l&apos;une de ces réponses (ou une variante selon le degré de précision choisi), sa réponse est validée.
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => addAcceptedAnswer(q.id)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] text-xs font-bold transition cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Ajouter une réponse acceptée</span>
+                          </button>
+                        </div>
+
+                        <div className="space-y-2">
+                          {q.correctAnswers.map((ans, ansIdx) => (
+                            <div
+                              key={ansIdx}
+                              className="flex items-center gap-2"
+                            >
+                              <span className="text-[11px] font-bold text-[#2D6A4F] px-2 py-1 rounded-md bg-[#E6F2EC] shrink-0">
+                                #{ansIdx + 1}
+                              </span>
+                              <input
+                                type="text"
+                                value={ans}
+                                onChange={(e) =>
+                                  updateAcceptedAnswer(
+                                    q.id,
+                                    ansIdx,
+                                    e.target.value
+                                  )
+                                }
+                                placeholder={
+                                  ansIdx === 0
+                                    ? "Réponse principale attendue..."
+                                    : "Autre formulation ou synonyme accepté..."
+                                }
+                                className="flex-1 px-3.5 py-2 rounded-xl bg-[#E6F2EC]/60 border border-[#2D6A4F]/50 text-sm font-semibold text-[#143628] focus:outline-none focus:border-[#143628]"
+                              />
+                              {q.correctAnswers.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    removeAcceptedAnswer(q.id, ansIdx)
+                                  }
+                                  title="Retirer cette variante"
+                                  className="p-2 rounded-lg text-red-600 hover:bg-red-50 transition cursor-pointer"
+                                >
+                                  <X className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     )}
 

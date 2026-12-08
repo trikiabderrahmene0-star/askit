@@ -1,14 +1,11 @@
 import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { supabase } from "@/lib/supabase";
-
-function normalizeText(str: string) {
-  return str
-    .trim()
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "");
-}
+import {
+  evaluateWrittenAnswer,
+  normalizeBase,
+  type PrecisionLevel,
+} from "@/lib/answer-evaluation";
 
 export async function POST(request: Request) {
   try {
@@ -57,6 +54,7 @@ export async function POST(request: Request) {
         prompt: string;
         options: string[];
         correctAnswers: string[];
+        precisionLevel?: PrecisionLevel;
         explanation: string;
         points: number;
       }) => {
@@ -72,14 +70,25 @@ export async function POST(request: Request) {
         let isCorrect = false;
 
         if (q.type === "QCM_MULTIPLE") {
-          const expected = [...q.correctAnswers].map(normalizeText).sort();
-          const given = [...userAns].map(normalizeText).sort();
+          const expected = [...(q.correctAnswers || [])]
+            .map(normalizeBase)
+            .sort();
+          const given = [...userAns].map(normalizeBase).sort();
           isCorrect =
             expected.length === given.length &&
             expected.every((val, idx) => val === given[idx]);
+        } else if (
+          q.type === "REPONSE_COURTE" ||
+          q.type === "TEXTE_A_TROUS"
+        ) {
+          isCorrect = evaluateWrittenAnswer(
+            userAns,
+            q.correctAnswers || [],
+            q.precisionLevel || "SOUPLE"
+          );
         } else {
-          const expected = normalizeText(q.correctAnswers[0] || "");
-          const given = normalizeText(userAns[0] || "");
+          const expected = normalizeBase(q.correctAnswers?.[0] || "");
+          const given = normalizeBase(userAns[0] || "");
           isCorrect = expected !== "" && expected === given;
         }
 
@@ -91,7 +100,9 @@ export async function POST(request: Request) {
           questionId: q.id,
           isCorrect,
           userAnswers: userAns,
-          correctAnswers: q.correctAnswers,
+          correctAnswers: (q.correctAnswers || []).filter((c) =>
+            String(c || "").trim()
+          ),
           explanation: q.explanation,
           pointsEarned: isCorrect ? qPoints : 0,
           maxPoints: qPoints,
@@ -122,14 +133,12 @@ export async function POST(request: Request) {
         max_score: maxScore,
       });
 
-      // Suppression du brouillon temporaire
       await supabase
         .from("session_drafts")
         .delete()
         .eq("assessment_id", assessment.id)
         .eq("student_id", session.userId);
 
-      // Liaison directe avec le module "Mes notes" pour les EXAMENS
       if (assessment.mode === "EXAM") {
         const { data: studentRow } = await supabase
           .from("users")
@@ -155,7 +164,8 @@ export async function POST(request: Request) {
       score: finalScore,
       maxScore,
       resultRelease: assessment.result_release,
-      details: assessment.result_release === "IMMEDIATE" || preview ? details : [],
+      details:
+        assessment.result_release === "IMMEDIATE" || preview ? details : [],
     });
   } catch (err) {
     console.error("Erreur correction :", err);

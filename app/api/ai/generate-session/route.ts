@@ -255,8 +255,8 @@ Types de questions autorisés dans le JSON (champ "type") :
 1. "QCM_UNIQUE" : 4 options dans "options", une seule bonne réponse dans "correctAnswers" (tableau à 1 élément).
 2. "QCM_MULTIPLE" : 4 options dans "options", 2 ou 3 bonnes réponses dans "correctAnswers".
 3. "VRAI_FAUX" : "options" doit être ["Vrai", "Faux"], "correctAnswers" contient ["Vrai"] ou ["Faux"].
-4. "REPONSE_COURTE" : "options" est [], "correctAnswers" contient ["réponse exacte attendue"].
-5. "TEXTE_A_TROUS" : dans "prompt", remplace le mot manquant par "___". "options" est [], "correctAnswers" contient ["mot manquant"].
+4. "REPONSE_COURTE" : "options" est [], "correctAnswers" contient la réponse principale suivie des formulations synonymes acceptables (ex: ["La photosynthèse", "photosynthèse"]).
+5. "TEXTE_A_TROUS" : dans "prompt", remplace le mot manquant par "___". "options" est [], "correctAnswers" contient le mot manquant et ses variantes acceptables.
 
 Respecte le format demandé (${exerciseType}). Si "MIXTE", varie les types ci-dessus.
 

@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import AllowRetakeButton from "@/components/AllowRetakeButton";
 import type { QuestionItem } from "@/components/TrainingStudioClient";
+import { evaluateWrittenAnswer } from "@/lib/answer-evaluation";
 
 export interface SubmissionReviewItem {
   id: string;
@@ -75,6 +76,13 @@ export default function ExamCopiesReviewClient({
       return (
         studentArr.length === correctArr.length &&
         correctArr.every((c) => studentArr.includes(c))
+      );
+    }
+    if (q.type === "REPONSE_COURTE" || q.type === "TEXTE_A_TROUS") {
+      return evaluateWrittenAnswer(
+        studentArr,
+        q.correctAnswers || [],
+        q.precisionLevel || "SOUPLE"
       );
     }
     return correctArr.includes(studentArr[0]);
