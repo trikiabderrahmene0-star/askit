@@ -26,12 +26,17 @@ import {
   Save,
   X,
   SlidersHorizontal,
+  Image as ImageIcon,
+  Sparkles,
+  Upload,
+  Link2,
 } from "lucide-react";
 import SubjectSelect from "@/components/SubjectSelect";
 import {
   PRECISION_OPTIONS,
   type PrecisionLevel,
 } from "@/lib/answer-evaluation";
+import type { VisualStylePreference } from "@/lib/question-visuals";
 
 export interface QuestionItem {
   id: string;
@@ -45,6 +50,8 @@ export interface QuestionItem {
   options: string[];
   correctAnswers: string[];
   precisionLevel?: PrecisionLevel;
+  imageUrl?: string;
+  imageCaption?: string;
   explanation: string;
   points: number;
 }
@@ -95,8 +102,41 @@ const QUESTION_TYPE_OPTIONS: { id: QuestionItem["type"]; label: string }[] = [
   { id: "TEXTE_A_TROUS", label: "Texte à trous (écrit)" },
 ];
 
+const VISUAL_STYLE_OPTIONS: { id: VisualStylePreference; label: string }[] = [
+  { id: "AUTO", label: "Auto (Schéma ou Photo selon matière)" },
+  { id: "SCHEMA", label: "Schémas & Figures (Maths, Sciences)" },
+  { id: "PHOTO", label: "Photos réelles (Histoire, Géo, SVT)" },
+];
+
 const DIFFICULTIES = ["Facile", "Intermédiaire", "Difficile", "Adaptatif"];
 const LANGUAGES = ["Français", "Anglais", "Espagnol", "Allemand", "Arabe"];
+
+async function compressImageToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new window.Image();
+      img.onload = () => {
+        const maxWidth = 900;
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(String(reader.result));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/webp", 0.82));
+      };
+      img.onerror = reject;
+      img.src = String(reader.result);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
 
 export default function TrainingStudioClient({
   mode = "TRAINING",
@@ -120,6 +160,14 @@ export default function TrainingStudioClient({
   const [questionCount, setQuestionCount] = useState(5);
   const [defaultPrecision, setDefaultPrecision] =
     useState<PrecisionLevel>("SOUPLE");
+
+  // Options images / schémas
+  const [includeImages, setIncludeImages] = useState(false);
+  const [imageQuestionCount, setImageQuestionCount] = useState(2);
+  const [imageStyle, setImageStyle] = useState<VisualStylePreference>("AUTO");
+  const [visualLoadingId, setVisualLoadingId] = useState<string | null>(null);
+  const [urlInputOpenId, setUrlInputOpenId] = useState<string | null>(null);
+  const [tempImageUrl, setTempImageUrl] = useState("");
 
   // Instructions & Ancrage cours
   const [instructions, setInstructions] = useState("");
@@ -154,6 +202,12 @@ export default function TrainingStudioClient({
     setExerciseType("MIXTE");
     setQuestionCount(5);
     setDefaultPrecision("SOUPLE");
+    setIncludeImages(false);
+    setImageQuestionCount(2);
+    setImageStyle("AUTO");
+    setVisualLoadingId(null);
+    setUrlInputOpenId(null);
+    setTempImageUrl("");
     setInstructions("");
     setSourceContent("");
     setTargetType("CLASSES");
@@ -174,11 +228,11 @@ export default function TrainingStudioClient({
     setLanguage(item.language || "Français");
     setDifficulty(item.difficulty || "Intermédiaire");
     setExerciseType(item.exercise_type || "MIXTE");
-    setQuestionCount(
+    const qLen =
       Array.isArray(item.questions) && item.questions.length > 0
         ? item.questions.length
-        : 5
-    );
+        : 5;
+    setQuestionCount(qLen);
     setInstructions(item.instructions || "");
     setSourceContent(item.source_content || "");
     setTargetType(item.target_type === "STUDENTS" ? "STUDENTS" : "CLASSES");
@@ -214,10 +268,16 @@ export default function TrainingStudioClient({
             ? [...q.correctAnswers]
             : [""],
         precisionLevel: q.precisionLevel || "SOUPLE",
+        imageUrl: q.imageUrl || undefined,
+        imageCaption: q.imageCaption || "",
         explanation: q.explanation || "",
         points: Number(q.points) || 1,
       })
     );
+
+    const imagesCount = clonedQuestions.filter((q) => Boolean(q.imageUrl)).length;
+    setIncludeImages(imagesCount > 0);
+    setImageQuestionCount(imagesCount > 0 ? imagesCount : Math.min(2, qLen));
 
     const firstWritten = clonedQuestions.find(
       (q) => q.type === "REPONSE_COURTE" || q.type === "TEXTE_A_TROUS"
@@ -267,6 +327,9 @@ export default function TrainingStudioClient({
           questionCount,
           instructions,
           sourceContent,
+          includeImages,
+          imageQuestionCount: includeImages ? imageQuestionCount : 0,
+          imageStyle,
           singleRegenerate: false,
         }),
       });
@@ -293,7 +356,7 @@ export default function TrainingStudioClient({
     }
   }
 
-  async function handleRegenerateSingle(qId: string) {
+  async function handleRegenerateSingle(qId: string, withImage = false) {
     setRegeneratingId(qId);
     setErrorMsg("");
 
@@ -308,6 +371,9 @@ export default function TrainingStudioClient({
           exerciseType,
           instructions,
           sourceContent,
+          includeImages: withImage,
+          imageQuestionCount: withImage ? 1 : 0,
+          imageStyle,
           singleRegenerate: true,
           existingQuestions: questions,
         }),
@@ -329,6 +395,46 @@ export default function TrainingStudioClient({
       setErrorMsg("Erreur réseau lors de la régénération.");
     } finally {
       setRegeneratingId(null);
+    }
+  }
+
+  async function handleGenerateVisualForQuestion(q: QuestionItem) {
+    setVisualLoadingId(q.id);
+    setErrorMsg("");
+    try {
+      const res = await fetch("/api/ai/generate-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          generateVisualOnly: true,
+          subject: subject || "Mathématiques",
+          targetPrompt: q.prompt,
+          imageStyle,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.imageUrl) {
+        updateQuestion(q.id, {
+          imageUrl: data.imageUrl,
+          imageCaption: data.imageCaption || q.imageCaption || "",
+        });
+      } else {
+        setErrorMsg(data.error || "Échec de la génération du visuel.");
+      }
+    } catch {
+      setErrorMsg("Erreur réseau pendant la création du visuel.");
+    } finally {
+      setVisualLoadingId(null);
+    }
+  }
+
+  async function handleUploadImageForQuestion(qId: string, file?: File) {
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      updateQuestion(qId, { imageUrl: dataUrl });
+    } catch {
+      setErrorMsg("Impossible de lire le fichier image sélectionné.");
     }
   }
 
@@ -442,7 +548,6 @@ export default function TrainingStudioClient({
     );
   }
 
-  // Gestion des réponses multiples acceptées pour REPONSE_COURTE / TEXTE_A_TROUS
   function updateAcceptedAnswer(qId: string, ansIdx: number, val: string) {
     setQuestions((prev) =>
       prev.map((q) => {
@@ -479,10 +584,10 @@ export default function TrainingStudioClient({
   function addManualQuestion() {
     const newQ: QuestionItem = {
       id: `manual_${Date.now()}`,
-      type: "REPONSE_COURTE",
+      type: "QCM_UNIQUE",
       prompt: "Nouvelle question...",
-      options: [],
-      correctAnswers: [""],
+      options: ["Choix A", "Choix B", "Choix C", "Choix D"],
+      correctAnswers: ["Choix A"],
       precisionLevel: defaultPrecision,
       explanation: "Explication pédagogique...",
       points: 2,
@@ -615,8 +720,8 @@ export default function TrainingStudioClient({
             </h1>
             <p className="text-sm text-[#5C7469] mt-1">
               {isExam
-                ? "Évaluations officielles à tentative unique, correction tolérante configurable et synchronisation avec le bulletin."
-                : "Créez des exercices interactifs avec réponses multiples acceptées et niveau de précision réglable."}
+                ? "Évaluations officielles à tentative unique, figures/schémas intégrés et synchronisation avec le bulletin."
+                : "Créez des exercices interactifs avec schémas mathématiques, photos, réponses multiples et précision réglable."}
             </p>
           </div>
 
@@ -627,7 +732,7 @@ export default function TrainingStudioClient({
             }}
             className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-sm font-semibold shadow-lg shadow-[#143628]/20 transition cursor-pointer"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-4 h-4"/>
             <span>{isExam ? "Nouvel examen" : "Nouvelle session"}</span>
           </button>
         </div>
@@ -635,7 +740,7 @@ export default function TrainingStudioClient({
         {isExam && (
           <div className="p-4 rounded-2xl bg-[#E6F2EC] border border-[#C6E0D3] flex flex-wrap items-center gap-4 text-xs text-[#143628]">
             <div className="flex items-center gap-2 font-bold">
-              <ShieldCheck className="w-4 h-4 text-[#2D6A4F]" />
+              <ShieldCheck className="w-4 h-4 text-[#2D6A4F]"/>
               <span>Mode Examen sécurisé :</span>
             </div>
             <span>• Tentative unique par élève</span>
@@ -648,9 +753,9 @@ export default function TrainingStudioClient({
           <div className="bg-white rounded-3xl border border-dashed border-[#DFD8C8] p-12 text-center">
             <div className="w-14 h-14 rounded-2xl bg-[#E6F2EC] text-[#143628] flex items-center justify-center mx-auto mb-4">
               {isExam ? (
-                <ShieldCheck className="w-7 h-7" />
+                <ShieldCheck className="w-7 h-7"/>
               ) : (
-                <GraduationCap className="w-7 h-7" />
+                <GraduationCap className="w-7 h-7"/>
               )}
             </div>
             <h2 className="text-lg font-bold text-[#143628]">
@@ -660,8 +765,8 @@ export default function TrainingStudioClient({
             </h2>
             <p className="text-sm text-[#5C7469] max-w-md mx-auto mt-1 mb-6">
               {isExam
-                ? "Créez votre premier examen noté. Dès qu'un élève valide sa copie, sa note s'ajoute automatiquement à son bulletin."
-                : "Cliquez sur « Nouvelle session » pour générer des QCM, textes à trous ou exercices écrits."}
+                ? "Créez votre premier examen noté avec figures géométriques ou photos."
+                : "Cliquez sur « Nouvelle session » pour générer des exercices avec ou sans schémas et photos."}
             </p>
             <button
               onClick={() => {
@@ -670,110 +775,115 @@ export default function TrainingStudioClient({
               }}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#143628] text-white text-sm font-semibold hover:bg-[#1E4D3B] transition cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
+              <Plus className="w-4 h-4"/>
               <span>Lancer le studio</span>
             </button>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-            {sessions.map((item) => (
-              <motion.div
-                key={item.id}
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="bg-white rounded-2xl border border-[#E5DFD0] p-5 shadow-xs hover:shadow-md transition flex flex-col justify-between"
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-3">
-                    <span className="px-2.5 py-1 rounded-lg bg-[#E6F2EC] text-[#143628] text-xs font-bold">
-                      {item.subject}
-                    </span>
-                    <span className="text-xs font-medium text-[#6B8277]">
-                      {isExam
-                        ? `Coeff. ${item.coefficient || 1}`
-                        : item.difficulty}
-                    </span>
+            {sessions.map((item) => {
+              const imgCount = (item.questions || []).filter((q) =>
+                Boolean(q.imageUrl)
+              ).length;
+              return (
+                <motion.div
+                  key={item.id}
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  className="bg-white rounded-2xl border border-[#E5DFD0] p-5 shadow-xs hover:shadow-md transition flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <span className="px-2.5 py-1 rounded-lg bg-[#E6F2EC] text-[#143628] text-xs font-bold">
+                        {item.subject}
+                      </span>
+                      <span className="text-xs font-medium text-[#6B8277]">
+                        {isExam
+                          ? `Coeff. ${item.coefficient || 1}`
+                          : item.difficulty}
+                      </span>
+                    </div>
+
+                    <h3 className="text-lg font-bold text-[#143628] line-clamp-1">
+                      {item.title}
+                    </h3>
+
+                    <div className="mt-4 flex flex-wrap gap-2 text-xs text-[#4A6358]">
+                      <span className="px-2.5 py-1 rounded-md bg-[#F7F4EB]">
+                        {item.questions?.length || 0} questions
+                      </span>
+                      {imgCount > 0 && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#E6F2EC] text-[#143628] font-semibold">
+                          <ImageIcon className="w-3 h-3"/>
+                          {imgCount} visuel(s)
+                        </span>
+                      )}
+                      <span className="px-2.5 py-1 rounded-md bg-[#F7F4EB]">
+                        Barème :{" "}
+                        {item.grading_mode === "PER_QUESTION"
+                          ? "Par question"
+                          : `/${item.grading_mode}`}
+                      </span>
+                      <span className="px-2.5 py-1 rounded-md bg-[#F7F4EB]">
+                        {item.timer_mode === "NONE"
+                          ? "Sans chrono"
+                          : item.timer_mode === "GLOBAL"
+                          ? `${item.timer_value} min`
+                          : `${item.timer_value}s / quest.`}
+                      </span>
+                      {isExam && (
+                        <Link className="px-2.5 py-1 rounded-md bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] font-semibold underline underline-offset-2 transition" href={`/admin/examens/${item.id}/copies`}>
+                          {item.submissions_count || 0} copie(s) • Corriger
+                        </Link>
+                      )}
+                    </div>
                   </div>
 
-                  <h3 className="text-lg font-bold text-[#143628] line-clamp-1">
-                    {item.title}
-                  </h3>
-
-                  <div className="mt-4 flex flex-wrap gap-2 text-xs text-[#4A6358]">
-                    <span className="px-2.5 py-1 rounded-md bg-[#F7F4EB]">
-                      {item.questions?.length || 0} questions
+                  <div className="mt-5 pt-4 border-t border-[#EFECE2] flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs text-[#6B8277]">
+                      {item.target_ids?.length || 0}{" "}
+                      {item.target_type === "CLASSES" ? "classe(s)" : "élève(s)"}
                     </span>
-                    <span className="px-2.5 py-1 rounded-md bg-[#F7F4EB]">
-                      Barème :{" "}
-                      {item.grading_mode === "PER_QUESTION"
-                        ? "Par question"
-                        : `/${item.grading_mode}`}
-                    </span>
-                    <span className="px-2.5 py-1 rounded-md bg-[#F7F4EB]">
-                      {item.timer_mode === "NONE"
-                        ? "Sans chrono"
-                        : item.timer_mode === "GLOBAL"
-                        ? `${item.timer_value} min`
-                        : `${item.timer_value}s / quest.`}
-                    </span>
-                    {isExam && (
-                      <Link
-                        href={`/admin/examens/${item.id}/copies`}
-                        className="px-2.5 py-1 rounded-md bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] font-semibold underline underline-offset-2 transition"
-                      >
-                        {item.submissions_count || 0} copie(s) • Corriger
-                      </Link>
-                    )}
-                  </div>
-                </div>
 
-                <div className="mt-5 pt-4 border-t border-[#EFECE2] flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs text-[#6B8277]">
-                    {item.target_ids?.length || 0}{" "}
-                    {item.target_type === "CLASSES" ? "classe(s)" : "élève(s)"}
-                  </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {isExam && item.result_release === "DEFERRED" && (
+                        <button
+                          onClick={() => handleReleaseResults(item.id)}
+                          title="Publier les notes et corrigés aux élèves"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-semibold transition cursor-pointer"
+                        >
+                          <Unlock className="w-3.5 h-3.5"/>
+                          <span>Publier notes</span>
+                        </button>
+                      )}
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {isExam && item.result_release === "DEFERRED" && (
                       <button
-                        onClick={() => handleReleaseResults(item.id)}
-                        title="Publier les notes et corrigés aux élèves"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-semibold transition cursor-pointer"
+                        type="button"
+                        onClick={() => startEditSession(item)}
+                        title="Modifier le temps, les paramètres, les questions et les images"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F7F4EB] hover:bg-[#E5DFD0] text-[#143628] text-xs font-semibold transition cursor-pointer"
                       >
-                        <Unlock className="w-3.5 h-3.5" />
-                        <span>Publier notes</span>
+                        <Pencil className="w-3.5 h-3.5"/>
+                        <span>Modifier</span>
                       </button>
-                    )}
 
-                    <button
-                      type="button"
-                      onClick={() => startEditSession(item)}
-                      title="Modifier le temps, les paramètres, les questions et les réponses"
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F7F4EB] hover:bg-[#E5DFD0] text-[#143628] text-xs font-semibold transition cursor-pointer"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                      <span>Modifier</span>
-                    </button>
+                      <Link className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] text-xs font-semibold transition" href={`/admin/entrainements/preview/${item.id}`}>
+                        <Eye className="w-3.5 h-3.5"/>
+                        <span>Tester</span>
+                      </Link>
 
-                    <Link
-                      href={`/admin/entrainements/preview/${item.id}`}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] text-xs font-semibold transition"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>Tester</span>
-                    </Link>
-
-                    <button
-                      onClick={() => handleDeleteSession(item.id)}
-                      title="Supprimer"
-                      className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 transition cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                      <button
+                        onClick={() => handleDeleteSession(item.id)}
+                        title="Supprimer"
+                        className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 transition cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4"/>
+                      </button>
+                    </div>
                   </div>
-                </div>
-              </motion.div>
-            ))}
+                </motion.div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -796,7 +906,7 @@ export default function TrainingStudioClient({
             }}
             className="p-2 rounded-xl bg-[#F7F4EB] hover:bg-[#E5DFD0] text-[#143628] transition cursor-pointer"
           >
-            <ArrowLeft className="w-5 h-5" />
+            <ArrowLeft className="w-5 h-5"/>
           </button>
           <div>
             <h1 className="text-xl font-bold text-[#143628]">
@@ -809,7 +919,7 @@ export default function TrainingStudioClient({
                 : "Studio de création — Entraînement"}
             </h1>
             <p className="text-xs text-[#5C7469]">
-              Définissez les réponses multiples acceptées et le degré de précision de correction pour les questions écrites.
+              Choisissez le nombre de questions illustrées (figures géométriques, graphiques ou photos) et éditez chaque visuel librement.
             </p>
           </div>
         </div>
@@ -821,9 +931,9 @@ export default function TrainingStudioClient({
             className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-sm font-semibold shadow-md transition cursor-pointer disabled:opacity-50"
           >
             {isEditing ? (
-              <Save className="w-4 h-4" />
+              <Save className="w-4 h-4"/>
             ) : (
-              <Send className="w-4 h-4" />
+              <Send className="w-4 h-4"/>
             )}
             <span>
               {publishing
@@ -842,7 +952,7 @@ export default function TrainingStudioClient({
 
       {errorMsg && (
         <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-2.5">
-          <AlertCircle className="w-5 h-5 shrink-0" />
+          <AlertCircle className="w-5 h-5 shrink-0"/>
           <span>{errorMsg}</span>
         </div>
       )}
@@ -852,7 +962,7 @@ export default function TrainingStudioClient({
         <div className="lg:col-span-7 space-y-6">
           <div className="bg-white rounded-2xl border border-[#E5DFD0] p-6 space-y-5 shadow-xs">
             <h2 className="text-base font-bold text-[#143628] flex items-center gap-2">
-              <Layers className="w-4 h-4 text-[#2D6A4F]" />
+              <Layers className="w-4 h-4 text-[#2D6A4F]"/>
               1. Paramètres pédagogiques & Format
             </h2>
 
@@ -867,8 +977,8 @@ export default function TrainingStudioClient({
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder={
                     isExam
-                      ? "ex: Contrôle Bilan — Chapitre 3"
-                      : "ex: Révisions Chapitre 3 — Les Fonctions"
+                      ? "ex: Contrôle Bilan — Géométrie & Triangles"
+                      : "ex: Révisions — Théorème de Pythagore"
                   }
                   className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
                 />
@@ -930,7 +1040,16 @@ export default function TrainingStudioClient({
                     min={1}
                     max={25}
                     value={questionCount}
-                    onChange={(e) => setQuestionCount(Number(e.target.value))}
+                    onChange={(e) => {
+                      const nextCount = Math.max(
+                        1,
+                        Math.min(25, Number(e.target.value) || 1)
+                      );
+                      setQuestionCount(nextCount);
+                      if (imageQuestionCount > nextCount) {
+                        setImageQuestionCount(nextCount);
+                      }
+                    }}
                     className="w-16 px-2 py-1 rounded-lg bg-[#FAF9F5] border border-[#DFD8C8] text-center font-bold"
                   />
                 </div>
@@ -957,11 +1076,100 @@ export default function TrainingStudioClient({
               </div>
             </div>
 
+            {/* BLOC : QUESTIONS AVEC IMAGE / SCHÉMA */}
+            <div className="p-4 rounded-2xl bg-[#FAF9F5] border border-[#DFD8C8] space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-[#E6F2EC] text-[#143628] flex items-center justify-center shrink-0">
+                    <ImageIcon className="w-4 h-4"/>
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-wider text-[#143628]">
+                      Questions avec image ou schéma
+                    </p>
+                    <p className="text-[11px] text-[#5C7469]">
+                      Figures géométriques, courbes, graphiques ou photos générés automatiquement par l&apos;IA.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !includeImages;
+                    setIncludeImages(next);
+                    if (next && imageQuestionCount < 1) {
+                      setImageQuestionCount(Math.min(2, questionCount));
+                    }
+                  }}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    includeImages
+                      ? "bg-[#143628] text-white border-[#143628]"
+                      : "bg-white text-[#143628] border-[#DFD8C8] hover:border-[#2D6A4F]"
+                  }`}
+                >
+                  {includeImages ? "Activé" : "Désactivé"}
+                </button>
+              </div>
+
+              {includeImages && (
+                <div className="pt-2 border-t border-[#E5DFD0] grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#143628] mb-1">
+                      Combien de questions avec image ? (sur {questionCount})
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        max={questionCount}
+                        value={imageQuestionCount}
+                        onChange={(e) =>
+                          setImageQuestionCount(
+                            Math.max(
+                              1,
+                              Math.min(
+                                questionCount,
+                                Number(e.target.value) || 1
+                              )
+                            )
+                          )
+                        }
+                        className="w-20 px-3 py-2 rounded-xl bg-white border border-[#DFD8C8] text-sm font-bold text-center text-[#143628]"
+                      />
+                      <span className="text-xs text-[#5C7469]">
+                        question(s) illustrée(s)
+                      </span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#143628] mb-1">
+                      Type de visuel privilégié
+                    </label>
+                    <select
+                      value={imageStyle}
+                      onChange={(e) =>
+                        setImageStyle(e.target.value as VisualStylePreference)
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-[#DFD8C8] text-xs font-semibold text-[#143628]"
+                    >
+                      {VISUAL_STYLE_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* DEGRÉ DE PRÉCISION GLOBAL POUR LES RÉPONSES ÉCRITES */}
             <div className="p-4 rounded-2xl bg-[#FAF9F5] border border-[#DFD8C8] space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#143628]">
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#2D6A4F]" />
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#2D6A4F]"/>
                   <span>Degré de précision des réponses écrites</span>
                 </label>
                 <span className="text-[11px] font-semibold text-[#2D6A4F]">
@@ -1000,7 +1208,7 @@ export default function TrainingStudioClient({
 
           <div className="bg-white rounded-2xl border border-[#E5DFD0] p-6 space-y-5 shadow-xs">
             <h2 className="text-base font-bold text-[#143628] flex items-center gap-2">
-              <FileText className="w-4 h-4 text-[#2D6A4F]" />
+              <FileText className="w-4 h-4 text-[#2D6A4F]"/>
               2. Instructions & Ancrage exclusif sur le cours
             </h2>
 
@@ -1012,7 +1220,7 @@ export default function TrainingStudioClient({
                 rows={3}
                 value={instructions}
                 onChange={(e) => setInstructions(e.target.value)}
-                placeholder="Décrivez les notions précises à évaluer, les pièges à éviter et le style des questions..."
+                placeholder="Décrivez les notions précises à évaluer, les figures à tracer ou les pièges à éviter..."
                 className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
               />
             </div>
@@ -1056,7 +1264,7 @@ export default function TrainingStudioClient({
                       : "bg-[#FAF9F5] text-[#143628] border-[#DFD8C8]"
                   }`}
                 >
-                  <Users className="w-3.5 h-3.5" />
+                  <Users className="w-3.5 h-3.5"/>
                   <span>Par classe(s)</span>
                 </button>
                 <button
@@ -1071,7 +1279,7 @@ export default function TrainingStudioClient({
                       : "bg-[#FAF9F5] text-[#143628] border-[#DFD8C8]"
                   }`}
                 >
-                  <UserCheck className="w-3.5 h-3.5" />
+                  <UserCheck className="w-3.5 h-3.5"/>
                   <span>Élève(s) précis</span>
                 </button>
               </div>
@@ -1124,7 +1332,7 @@ export default function TrainingStudioClient({
             <div className="space-y-3">
               <div>
                 <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
-                  <Award className="w-3.5 h-3.5 text-[#2D6A4F]" />
+                  <Award className="w-3.5 h-3.5 text-[#2D6A4F]"/>
                   Barème
                 </label>
                 <div className="grid grid-cols-4 gap-2">
@@ -1170,7 +1378,7 @@ export default function TrainingStudioClient({
 
             <div className="space-y-2">
               <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#143628]">
-                <Clock className="w-3.5 h-3.5 text-[#2D6A4F]" />
+                <Clock className="w-3.5 h-3.5 text-[#2D6A4F]"/>
                 Chronomètre / Durée
               </label>
               <select
@@ -1211,7 +1419,7 @@ export default function TrainingStudioClient({
 
             <div>
               <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
-                <Eye className="w-3.5 h-3.5 text-[#2D6A4F]" />
+                <Eye className="w-3.5 h-3.5 text-[#2D6A4F]"/>
                 Affichage des résultats
               </label>
               <div
@@ -1256,12 +1464,12 @@ export default function TrainingStudioClient({
               >
                 {generating ? (
                   <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <RefreshCw className="w-4 h-4 animate-spin"/>
                     <span>Génération en cours...</span>
                   </>
                 ) : (
                   <>
-                    <GraduationCap className="w-4 h-4" />
+                    <GraduationCap className="w-4 h-4"/>
                     <span>
                       {isEditing
                         ? "Régénérer toutes les questions"
@@ -1279,7 +1487,7 @@ export default function TrainingStudioClient({
                   onClick={addManualQuestion}
                   className="w-full py-2.5 rounded-xl bg-[#FAF9F5] hover:bg-[#EFECE2] border border-[#DFD8C8] text-[#143628] font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-3.5 h-3.5"/>
                   <span>Ajouter une question manuellement</span>
                 </button>
               )}
@@ -1288,7 +1496,7 @@ export default function TrainingStudioClient({
         </div>
       </div>
 
-      {/* ÉDITEUR INTERACTIF DES QUESTIONS & CHOIX */}
+      {/* ÉDITEUR INTERACTIF DES QUESTIONS, VISUELS & CHOIX */}
       <AnimatePresence>
         {questions.length > 0 && (
           <motion.div
@@ -1299,10 +1507,10 @@ export default function TrainingStudioClient({
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#EFECE2] pb-4">
               <div>
                 <h2 className="text-xl font-bold text-[#143628]">
-                  Édition des questions & réponses ({questions.length} questions)
+                  Édition des questions & visuels ({questions.length} questions)
                 </h2>
                 <p className="text-xs text-[#5C7469]">
-                  Pour chaque question écrite, ajoutez plusieurs réponses acceptées et choisissez le degré de précision voulu.
+                  Ajoutez, régénérez ou importez une figure/photo sur n&apos;importe quelle question, et modifiez les réponses attendues.
                 </p>
               </div>
 
@@ -1311,7 +1519,7 @@ export default function TrainingStudioClient({
                 onClick={addManualQuestion}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#F7F4EB] hover:bg-[#E5DFD0] text-[#143628] text-xs font-semibold transition cursor-pointer"
               >
-                <Plus className="w-4 h-4" />
+                <Plus className="w-4 h-4"/>
                 <span>Ajouter une question</span>
               </button>
             </div>
@@ -1319,6 +1527,7 @@ export default function TrainingStudioClient({
             <div className="space-y-5">
               {questions.map((q, index) => {
                 const isRegenerating = regeneratingId === q.id;
+                const isVisualLoading = visualLoadingId === q.id;
                 const isMultipleChoice =
                   q.type === "QCM_UNIQUE" || q.type === "QCM_MULTIPLE";
                 const isWrittenQuestion =
@@ -1353,10 +1562,9 @@ export default function TrainingStudioClient({
                           ))}
                         </select>
 
-                        {/* Sélecteur de précision individuel sur chaque question écrite */}
                         {isWrittenQuestion && (
                           <div className="inline-flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-lg border border-[#DFD8C8]">
-                            <SlidersHorizontal className="w-3.5 h-3.5 text-[#2D6A4F]" />
+                            <SlidersHorizontal className="w-3.5 h-3.5 text-[#2D6A4F]"/>
                             <span className="text-[11px] font-semibold text-[#5C7469]">
                               Précision :
                             </span>
@@ -1400,15 +1608,13 @@ export default function TrainingStudioClient({
                         <button
                           type="button"
                           disabled={isRegenerating}
-                          onClick={() => handleRegenerateSingle(q.id)}
+                          onClick={() =>
+                            handleRegenerateSingle(q.id, Boolean(q.imageUrl))
+                          }
                           title="Régénérer uniquement cette question"
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-[#E6F2EC] border border-[#DFD8C8] text-xs font-semibold text-[#143628] transition cursor-pointer"
                         >
-                          <RefreshCw
-                            className={`w-3.5 h-3.5 ${
-                              isRegenerating ? "animate-spin" : ""
-                            }`}
-                          />
+                          <RefreshCw className={`w-3.5 h-3.5 ${isRegenerating ? "animate-spin" : ""}`} />
                           <span>Régénérer</span>
                         </button>
 
@@ -1422,10 +1628,160 @@ export default function TrainingStudioClient({
                           title="Supprimer cette question"
                           className="p-1.5 rounded-lg bg-white hover:bg-red-50 border border-[#DFD8C8] text-red-600 transition cursor-pointer"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3.5 h-3.5"/>
                         </button>
                       </div>
                     </div>
+
+                    {/* GESTION DU VISUEL / SCHÉMA / PHOTO DE LA QUESTION */}
+                    {q.imageUrl ? (
+                      <div className="p-3.5 rounded-2xl bg-white border border-[#DFD8C8] space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#143628]">
+                            <ImageIcon className="w-3.5 h-3.5 text-[#2D6A4F]"/>
+                            <span>Visuel / Figure associée</span>
+                          </span>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isVisualLoading}
+                              onClick={() => handleGenerateVisualForQuestion(q)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] text-[11px] font-bold transition cursor-pointer"
+                            >
+                              <Sparkles className={`w-3 h-3 ${isVisualLoading ? "animate-spin" : ""}`} />
+                              <span>
+                                {isVisualLoading
+                                  ? "Création..."
+                                  : "Régénérer le visuel"}
+                              </span>
+                            </button>
+
+                            <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FAF9F5] hover:bg-[#EFECE2] border border-[#DFD8C8] text-[#143628] text-[11px] font-bold transition cursor-pointer">
+                              <Upload className="w-3 h-3"/>
+                              <span>Importer</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) =>
+                                  handleUploadImageForQuestion(
+                                    q.id,
+                                    e.target.files?.[0]
+                                  )
+                                }
+                              />
+                            </label>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateQuestion(q.id, {
+                                  imageUrl: undefined,
+                                  imageCaption: "",
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-bold transition cursor-pointer"
+                            >
+                              <X className="w-3 h-3"/>
+                              <span>Retirer</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl bg-[#FAF9F5] border border-[#EFECE2] p-3 flex justify-center">
+                          <img
+                            src={q.imageUrl}
+                            alt={q.imageCaption || `Illustration question ${index + 1}`}
+                            className="max-h-60 w-auto object-contain rounded-lg"
+                          />
+                        </div>
+
+                        <input
+                          type="text"
+                          value={q.imageCaption || ""}
+                          onChange={(e) =>
+                            updateQuestion(q.id, {
+                              imageCaption: e.target.value,
+                            })
+                          }
+                          placeholder="Légende optionnelle sous l'image (ex: Triangle ABC rectangle en A)..."
+                          className="w-full px-3 py-1.5 rounded-lg bg-[#FAF9F5] border border-[#DFD8C8] text-xs text-[#4A6358]"
+                        />
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isVisualLoading}
+                          onClick={() => handleGenerateVisualForQuestion(q)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#E6F2EC] border border-[#DFD8C8] text-xs font-semibold text-[#143628] transition cursor-pointer"
+                        >
+                          <Sparkles className={`w-3.5 h-3.5 text-[#2D6A4F] ${isVisualLoading ? "animate-spin" : ""}`} />
+                          <span>
+                            {isVisualLoading
+                              ? "Génération du visuel..."
+                              : "Générer un schéma / photo IA"}
+                          </span>
+                        </button>
+
+                        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#EFECE2] border border-[#DFD8C8] text-xs font-semibold text-[#143628] transition cursor-pointer">
+                          <Upload className="w-3.5 h-3.5 text-[#2D6A4F]"/>
+                          <span>Importer une image</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) =>
+                              handleUploadImageForQuestion(
+                                q.id,
+                                e.target.files?.[0]
+                              )
+                            }
+                          />
+                        </label>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUrlInputOpenId(
+                              urlInputOpenId === q.id ? null : q.id
+                            );
+                            setTempImageUrl("");
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#EFECE2] border border-[#DFD8C8] text-xs font-semibold text-[#143628] transition cursor-pointer"
+                        >
+                          <Link2 className="w-3.5 h-3.5 text-[#2D6A4F]"/>
+                          <span>Coller un lien</span>
+                        </button>
+
+                        {urlInputOpenId === q.id && (
+                          <div className="w-full flex items-center gap-2 pt-1">
+                            <input
+                              type="url"
+                              value={tempImageUrl}
+                              onChange={(e) => setTempImageUrl(e.target.value)}
+                              placeholder="[https://exemple.com/figure.png](https://exemple.com/figure.png)"
+                              className="flex-1 px-3 py-1.5 rounded-xl bg-white border border-[#DFD8C8] text-xs"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (tempImageUrl.trim()) {
+                                  updateQuestion(q.id, {
+                                    imageUrl: tempImageUrl.trim(),
+                                  });
+                                }
+                                setUrlInputOpenId(null);
+                              }}
+                              className="px-3 py-1.5 rounded-xl bg-[#143628] text-white text-xs font-bold cursor-pointer"
+                            >
+                              Valider
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     <div>
                       <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5C7469] mb-1">
@@ -1453,7 +1809,7 @@ export default function TrainingStudioClient({
                               onClick={() => addOption(q.id)}
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-[#E6F2EC] border border-[#DFD8C8] text-[11px] font-bold text-[#143628] transition cursor-pointer"
                             >
-                              <Plus className="w-3 h-3" />
+                              <Plus className="w-3 h-3"/>
                               <span>Ajouter un choix</span>
                             </button>
                           )}
@@ -1481,7 +1837,7 @@ export default function TrainingStudioClient({
                                       : "text-[#9AA8A1] hover:text-[#143628]"
                                   }`}
                                 >
-                                  <CheckCircle2 className="w-4 h-4" />
+                                  <CheckCircle2 className="w-4 h-4"/>
                                 </button>
                                 <input
                                   type="text"
@@ -1499,7 +1855,7 @@ export default function TrainingStudioClient({
                                     title="Supprimer ce choix"
                                     className="p-1 rounded-lg text-[#9AA8A1] hover:text-red-600 transition cursor-pointer"
                                   >
-                                    <X className="w-3.5 h-3.5" />
+                                    <X className="w-3.5 h-3.5"/>
                                   </button>
                                 )}
                               </div>
@@ -1509,7 +1865,6 @@ export default function TrainingStudioClient({
                       </div>
                     )}
 
-                    {/* RÉPONSES MULTIPLES ACCEPTÉES POUR QUESTIONS ÉCRITES */}
                     {isWrittenQuestion && (
                       <div className="space-y-2.5 p-3.5 rounded-xl bg-white border border-[#DFD8C8]">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1527,7 +1882,7 @@ export default function TrainingStudioClient({
                             onClick={() => addAcceptedAnswer(q.id)}
                             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] text-xs font-bold transition cursor-pointer"
                           >
-                            <Plus className="w-3.5 h-3.5" />
+                            <Plus className="w-3.5 h-3.5"/>
                             <span>Ajouter une réponse acceptée</span>
                           </button>
                         </div>
@@ -1567,7 +1922,7 @@ export default function TrainingStudioClient({
                                   title="Retirer cette variante"
                                   className="p-2 rounded-lg text-red-600 hover:bg-red-50 transition cursor-pointer"
                                 >
-                                  <X className="w-4 h-4" />
+                                  <X className="w-4 h-4"/>
                                 </button>
                               )}
                             </div>
@@ -1602,9 +1957,9 @@ export default function TrainingStudioClient({
                 className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white font-bold text-sm shadow-lg shadow-[#143628]/20 transition cursor-pointer disabled:opacity-50"
               >
                 {isEditing ? (
-                  <Save className="w-4 h-4" />
+                  <Save className="w-4 h-4"/>
                 ) : (
-                  <Send className="w-4 h-4" />
+                  <Send className="w-4 h-4"/>
                 )}
                 <span>
                   {publishing

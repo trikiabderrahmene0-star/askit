@@ -7,6 +7,11 @@ import {
   type ModelOption,
   type ModelProvider,
 } from "@/lib/ai-models";
+import {
+  sanitizeSvgToDataUrl,
+  searchWikimediaPhoto,
+  type VisualStylePreference,
+} from "@/lib/question-visuals";
 
 function getProviderConfig(provider: ModelProvider): {
   apiKey?: string;
@@ -84,7 +89,7 @@ async function callModel(
       { role: "user", content: prompt },
     ],
     temperature: isPing ? 0 : 0.4,
-    max_tokens: isPing ? 200 : 4096,
+    max_tokens: isPing ? 200 : 8192,
   };
 
   if (!isPing && option.supportsJsonFormat) {
@@ -131,6 +136,36 @@ async function callModel(
   }
 }
 
+async function resolveVisualField(
+  visual: unknown
+): Promise<{ imageUrl?: string; imageCaption?: string }> {
+  if (!visual || typeof visual !== "object") return {};
+  const v = visual as {
+    mode?: string;
+    svg?: string;
+    searchQuery?: string;
+    caption?: string;
+  };
+
+  const caption = String(v.caption || "").trim();
+
+  if (v.mode === "PHOTO" && v.searchQuery) {
+    const foundUrl = await searchWikimediaPhoto(v.searchQuery);
+    if (foundUrl) {
+      return { imageUrl: foundUrl, imageCaption: caption };
+    }
+  }
+
+  if (v.svg) {
+    const svgDataUrl = sanitizeSvgToDataUrl(v.svg);
+    if (svgDataUrl) {
+      return { imageUrl: svgDataUrl, imageCaption: caption };
+    }
+  }
+
+  return {};
+}
+
 export async function POST(request: Request) {
   try {
     const session = await getSession();
@@ -144,7 +179,6 @@ export async function POST(request: Request) {
     const cookieStore = await cookies();
     const body = await request.json();
 
-    // Mode test rapide depuis la barre latérale
     if (body.pingTest) {
       const target =
         MODEL_CATALOG.find((m) => m.id === body.modelId) || MODEL_CATALOG[0];
@@ -169,6 +203,11 @@ export async function POST(request: Request) {
       sourceContent = "",
       singleRegenerate = false,
       existingQuestions = [],
+      includeImages = false,
+      imageQuestionCount = 0,
+      imageStyle = "AUTO",
+      generateVisualOnly = false,
+      targetPrompt = "",
       modelId: bodyModelId,
       extraInstructions: bodyExtraInstructions,
       autoFallback: bodyAutoFallback,
@@ -222,7 +261,74 @@ export async function POST(request: Request) {
         ]
       : [primaryModel];
 
+    const styleChoice = (imageStyle as VisualStylePreference) || "AUTO";
+
+    const visualTechnicalSpec = `RÈGLES POUR LE CHAMP "visual" :
+- Si le visuel est un schéma, une figure géométrique (triangle, cercle, repère, courbe, vecteur, fraction, graphique, circuit, frise), utilise "mode": "SVG" et fournis un code SVG complet, propre et lisible dans "svg" (<svg xmlns="[http://www.w3.org/2000/svg](http://www.w3.org/2000/svg)" viewBox="0 0 420 260"> avec fond rect #FAF9F5, traits #143628 ou #2D6A4F stroke-width="2", labels de sommets/mesures bien espacés font-size="14" sans chevauchement).
+- ${
+      styleChoice === "SCHEMA"
+        ? 'Utilise OBLIGATOIREMENT "mode": "SVG" pour tous les visuels.'
+        : styleChoice === "PHOTO"
+        ? 'Privilégie "mode": "PHOTO" avec un mot-clé précis en anglais dans "searchQuery" pour trouver une vraie photo Wikimedia, et fournis aussi un "svg" de secours.'
+        : 'Pour les maths, sciences et graphiques utilise "mode": "SVG" ; pour l\'histoire, la géographie, la SVT ou l\'art utilise "mode": "PHOTO" (avec "searchQuery" précis en anglais) et un "svg" de secours.'
+    }`;
+
+    // Mode dédié : générer uniquement le visuel d'une question existante
+    if (generateVisualOnly) {
+      const visualPrompt = `Tu es un illustrateur pédagogique expert en ${subject}.
+Crée un visuel pédagogique clair qui accompagne la question suivante :
+"${targetPrompt}"
+
+${visualTechnicalSpec}
+
+Réponds UNIQUEMENT avec ce JSON :
+{
+  "visual": {
+    "mode": "SVG",
+    "svg": "<svg xmlns='[http://www.w3.org/2000/svg](http://www.w3.org/2000/svg)' viewBox='0 0 420 260'>...</svg>",
+    "searchQuery": "",
+    "caption": "Légende courte de la figure ou photo"
+  }
+}`;
+
+      const errors: string[] = [];
+      for (const candidate of candidates) {
+        const res = await callModel(candidate, visualPrompt, extraInstructions);
+        if (!res.ok) {
+          errors.push(res.error);
+          continue;
+        }
+        try {
+          const parsed = JSON.parse(extractJsonObject(res.text));
+          const resolved = await resolveVisualField(parsed.visual);
+          if (resolved.imageUrl) {
+            return NextResponse.json(resolved);
+          }
+          errors.push(`${candidate.label} : visuel vide.`);
+        } catch {
+          errors.push(`${candidate.label} : JSON invalide.`);
+        }
+      }
+
+      return NextResponse.json(
+        { error: `Impossible de générer le visuel : ${errors.join(" • ")}` },
+        { status: 500 }
+      );
+    }
+
     const countToGenerate = singleRegenerate ? 1 : Number(questionCount) || 5;
+    const requestedVisuals = includeImages
+      ? Math.min(Math.max(1, Number(imageQuestionCount) || 1), countToGenerate)
+      : 0;
+
+    const visualRule =
+      requestedVisuals > 0
+        ? `RÈGLE VISUELLE OBLIGATOIRE :
+Sur les ${countToGenerate} question(s) générées, EXACTEMENT ${requestedVisuals} question(s) doivent s'appuyer directement sur une image ou une figure (ex: "Observe la figure ci-dessus...", "D'après ce graphique...", "Identifie ce monument...") et inclure un objet "visual" rempli. Les ${
+            countToGenerate - requestedVisuals
+          } autre(s) question(s) doivent avoir "visual": null.
+${visualTechnicalSpec}`
+        : `N'inclus aucune image : mets "visual": null sur toutes les questions.`;
 
     const anchoringRule = sourceContent.trim()
       ? `RÈGLE D'ANCRAGE STRICTE : Génère les questions EXCLUSIVEMENT à partir du contenu de cours fourni ci-dessous. N'utilise aucune connaissance extérieure qui ne figure pas dans ce texte.\n\n--- DÉBUT DU COURS ---\n${sourceContent.trim()}\n--- FIN DU COURS ---`
@@ -246,10 +352,13 @@ Paramètres :
 - Matière : ${subject}
 - Niveau de difficulté : ${difficulty}
 - Format demandé : ${exerciseType}
-- Instructions du professeur : ${combinedInstructions || "Évaluer la compréhension des notions clés."}
+- Instructions du professeur : ${
+      combinedInstructions || "Évaluer la compréhension des notions clés."
+    }
 
 ${anchoringRule}
 ${avoidDuplicatesRule}
+${visualRule}
 
 Types de questions autorisés dans le JSON (champ "type") :
 1. "QCM_UNIQUE" : 4 options dans "options", une seule bonne réponse dans "correctAnswers" (tableau à 1 élément).
@@ -270,7 +379,8 @@ Réponds UNIQUEMENT avec un objet JSON valide respectant exactement cette struct
       "options": ["Option A", "Option B", "Option C", "Option D"],
       "correctAnswers": ["Option A"],
       "explanation": "Explication pédagogique détaillée de la bonne réponse.",
-      "points": 2
+      "points": 2,
+      "visual": null
     }
   ]
 }`;
@@ -296,18 +406,31 @@ Réponds UNIQUEMENT avec un objet JSON valide respectant exactement cette struct
           continue;
         }
 
-        const normalizedQuestions = parsed.questions.map(
-          (q: Record<string, unknown>, idx: number) => ({
-            id: `q_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
-            type: q.type || "QCM_UNIQUE",
-            prompt: q.prompt || "",
-            options: Array.isArray(q.options) ? q.options : [],
-            correctAnswers: Array.isArray(q.correctAnswers)
-              ? q.correctAnswers
-              : [],
-            explanation: q.explanation || "",
-            points: Number(q.points) || 1,
-          })
+        const normalizedQuestions = await Promise.all(
+          parsed.questions.map(
+            async (q: Record<string, unknown>, idx: number) => {
+              const resolvedVisual = await resolveVisualField(q.visual);
+              return {
+                id: `q_${Date.now()}_${idx}_${Math.random()
+                  .toString(36)
+                  .slice(2, 6)}`,
+                type: q.type || "QCM_UNIQUE",
+                prompt: q.prompt || "",
+                options: Array.isArray(q.options) ? q.options : [],
+                correctAnswers: Array.isArray(q.correctAnswers)
+                  ? q.correctAnswers
+                  : [],
+                explanation: q.explanation || "",
+                points: Number(q.points) || 1,
+                ...(resolvedVisual.imageUrl
+                  ? {
+                      imageUrl: resolvedVisual.imageUrl,
+                      imageCaption: resolvedVisual.imageCaption || "",
+                    }
+                  : {}),
+              };
+            }
+          )
         );
 
         return NextResponse.json({

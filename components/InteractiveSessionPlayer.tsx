@@ -535,6 +535,21 @@ export default function InteractiveSessionPlayer({
           transition={{ duration: 0.2 }}
           className="bg-white rounded-3xl border border-[#E5DFD0] p-6 sm:p-8 shadow-sm space-y-6"
         >
+          {currentQuestion.imageUrl && (
+            <div className="rounded-2xl bg-[#FAF9F5] border border-[#E5DFD0] p-4 flex flex-col items-center gap-2">
+              <img
+                src={currentQuestion.imageUrl}
+                alt={currentQuestion.imageCaption || "Illustration de la question"}
+                className="max-h-72 w-auto object-contain rounded-xl"
+              />
+              {currentQuestion.imageCaption && (
+                <p className="text-xs font-medium text-[#5C7469] text-center">
+                  {currentQuestion.imageCaption}
+                </p>
+              )}
+            </div>
+          )}
+
           {currentQuestion.type === "TEXTE_A_TROUS" &&
           currentQuestion.prompt.includes("___") ? (
             <div className="text-lg sm:text-xl font-semibold text-[#143628] leading-relaxed">

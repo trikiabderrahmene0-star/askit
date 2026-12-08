@@ -376,6 +376,21 @@ export default function ExamCopiesReviewClient({
                         </span>
                       </div>
 
+                      {q.imageUrl && (
+                        <div className="rounded-xl bg-white border border-[#E5DFD0] p-3 flex flex-col items-center gap-1.5">
+                          <img
+                            src={q.imageUrl}
+                            alt={q.imageCaption || "Figure de la question"}
+                            className="max-h-48 w-auto object-contain rounded-lg"
+                          />
+                          {q.imageCaption && (
+                            <span className="text-[11px] text-[#5C7469]">
+                              {q.imageCaption}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                         <div className="p-3 rounded-xl bg-white border border-[#E5DFD0]">
                           <span className="font-bold text-[#5C7469] block mb-1">
