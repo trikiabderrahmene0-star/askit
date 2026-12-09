@@ -3,6 +3,7 @@ import { getSession } from "@/lib/auth";
 import { supabase } from "@/lib/supabase";
 import {
   evaluateWrittenAnswer,
+  evaluateSummaryAnswer,
   normalizeBase,
   type PrecisionLevel,
 } from "@/lib/answer-evaluation";
@@ -26,7 +27,6 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Session introuvable" }, { status: 404 });
     }
 
-    // Vérification stricte : tentative unique pour les examens
     if (!preview && session.role === "ELEVE" && assessment.mode === "EXAM") {
       const { data: existingSub } = await supabase
         .from("submissions")
@@ -77,14 +77,34 @@ export async function POST(request: Request) {
           isCorrect =
             expected.length === given.length &&
             expected.every((val, idx) => val === given[idx]);
+        } else if (q.type === "ORDRE_IDEES") {
+          const expected = (q.correctAnswers || [])
+            .map((v) => String(v || "").trim())
+            .filter(Boolean);
+          const given = userAns
+            .map((v) => String(v || "").trim())
+            .filter(Boolean);
+          isCorrect =
+            expected.length > 0 &&
+            expected.length === given.length &&
+            expected.every(
+              (val, idx) => normalizeBase(given[idx]) === normalizeBase(val)
+            );
+        } else if (q.type === "RESUME_TEXTE") {
+          isCorrect = evaluateSummaryAnswer(
+            userAns[0] || "",
+            q.correctAnswers || []
+          );
         } else if (
           q.type === "REPONSE_COURTE" ||
-          q.type === "TEXTE_A_TROUS"
+          q.type === "TEXTE_A_TROUS" ||
+          q.type === "SYNONYME_OPPOSE"
         ) {
           isCorrect = evaluateWrittenAnswer(
             userAns,
             q.correctAnswers || [],
-            q.precisionLevel || "SOUPLE"
+            q.precisionLevel ||
+              (q.type === "SYNONYME_OPPOSE" ? "MODERE" : "SOUPLE")
           );
         } else {
           const expected = normalizeBase(q.correctAnswers?.[0] || "");

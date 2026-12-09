@@ -20,6 +20,9 @@ import {
 import type { QuestionItem } from "./TrainingStudioClient";
 
 interface SessionData {
+  source_content?: string | null;
+  language?: string | null;
+  exercise_type?: string | null;
   id: string;
   mode: string;
   title: string;
@@ -180,6 +183,30 @@ export default function InteractiveSessionPlayer({
     sessionData.id,
     storageKey,
   ]);
+
+  const [showReadingText, setShowReadingText] = useState(true);
+
+  function moveIdeaAnswer(
+    questionId: string,
+    initialOptions: string[],
+    idx: number,
+    dir: -1 | 1
+  ) {
+    setAnswers((prev) => {
+      const currentList =
+        Array.isArray(prev[questionId]) &&
+        prev[questionId].length === initialOptions.length
+          ? [...prev[questionId]]
+          : [...initialOptions];
+      const target = idx + dir;
+      if (target < 0 || target >= currentList.length) return prev;
+      [currentList[idx], currentList[target]] = [
+        currentList[target],
+        currentList[idx],
+      ];
+      return { ...prev, [questionId]: currentList };
+    });
+  }
 
   const currentQuestion = questions[currentIndex];
 
@@ -483,7 +510,32 @@ export default function InteractiveSessionPlayer({
         </div>
       )}
 
-      <div className="bg-white rounded-2xl border border-[#E5DFD0] p-5 shadow-xs space-y-4">
+            {sessionData.source_content && sessionData.source_content.trim() && (
+        <div className="bg-white rounded-3xl border border-[#C6E0D3] p-5 sm:p-7 shadow-xs space-y-3 mb-6">
+          <div className="flex items-center justify-between gap-2">
+            <span className="px-2.5 py-1 rounded-lg bg-[#E6F2EC] text-[#143628] text-xs font-bold">
+              {sessionData.language === "Anglais" || sessionData.exercise_type === "ETUDE_DE_TEXTE"
+                ? "Reading Text — Texte d'étude"
+                : "Document / Texte support"}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowReadingText((v) => !v)}
+              className="text-xs font-bold text-[#2D6A4F] hover:underline cursor-pointer"
+            >
+              {showReadingText ? "Masquer le texte" : "Afficher le texte"}
+            </button>
+          </div>
+
+          {showReadingText && (
+            <div className="max-h-80 overflow-y-auto pr-2 space-y-3 text-sm sm:text-base leading-relaxed text-[#143628] whitespace-pre-line">
+              {sessionData.source_content}
+            </div>
+          )}
+        </div>
+      )}
+
+<div className="bg-white rounded-2xl border border-[#E5DFD0] p-5 shadow-xs space-y-4">
         <div className="flex items-center justify-between gap-4">
           <div>
             <span className="text-xs font-bold uppercase tracking-wider text-[#2D6A4F]">
@@ -549,6 +601,140 @@ export default function InteractiveSessionPlayer({
               )}
             </div>
           )}
+
+          {currentQuestion.type === "IN_WHICH_PARAGRAPH" && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {(currentQuestion.options || []).map((opt) => {
+                const selected = (answers[currentQuestion.id] || [])[0] === opt;
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() =>
+                      setAnswers((prev) => ({
+                        ...prev,
+                        [currentQuestion.id]: [opt],
+                      }))
+                    }
+                    className={`p-4 rounded-2xl border text-left font-semibold text-sm transition cursor-pointer ${
+                      selected
+                        ? "bg-[#143628] text-white border-[#143628]"
+                        : "bg-[#FAF9F5] text-[#143628] border-[#DFD8C8] hover:border-[#2D6A4F]"
+                    }`}
+                  >
+                    {opt}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {currentQuestion.type === "SYNONYME_OPPOSE" && (
+            <div className="space-y-2">
+              <input
+                type="text"
+                value={(answers[currentQuestion.id] || [])[0] || ""}
+                onChange={(e) =>
+                  setAnswers((prev) => ({
+                    ...prev,
+                    [currentQuestion.id]: [e.target.value],
+                  }))
+                }
+                placeholder="Write the word from the text..."
+                className="w-full px-4 py-3.5 rounded-2xl bg-[#FAF9F5] border border-[#DFD8C8] text-base font-semibold text-[#143628] focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
+              />
+            </div>
+          )}
+
+          {currentQuestion.type === "ORDRE_IDEES" && (() => {
+            const baseOpts = currentQuestion.options || [];
+            const orderedList =
+              Array.isArray(answers[currentQuestion.id]) &&
+              answers[currentQuestion.id].length === baseOpts.length
+                ? answers[currentQuestion.id]
+                : baseOpts;
+
+            return (
+              <div className="space-y-2.5">
+                <p className="text-xs font-semibold text-[#5C7469]">
+                  Utilisez les flèches ↑ et ↓ pour placer les idées dans l&apos;ordre du texte (1 = première idée) :
+                </p>
+                {orderedList.map((idea, idx) => (
+                  <div
+                    key={`${idea}_${idx}`}
+                    className="flex items-center gap-3 p-3.5 rounded-2xl bg-[#FAF9F5] border border-[#DFD8C8]"
+                  >
+                    <span className="w-7 h-7 rounded-lg bg-[#143628] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                      {idx + 1}
+                    </span>
+                    <span className="flex-1 text-sm font-medium text-[#143628]">
+                      {idea}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => {
+                          if (!answers[currentQuestion.id]) {
+                            setAnswers((prev) => ({
+                              ...prev,
+                              [currentQuestion.id]: [...baseOpts],
+                            }));
+                          }
+                          moveIdeaAnswer(currentQuestion.id, baseOpts, idx, -1);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-[#DFD8C8] text-xs font-bold text-[#143628] hover:bg-[#E6F2EC] disabled:opacity-30 cursor-pointer"
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === orderedList.length - 1}
+                        onClick={() => {
+                          if (!answers[currentQuestion.id]) {
+                            setAnswers((prev) => ({
+                              ...prev,
+                              [currentQuestion.id]: [...baseOpts],
+                            }));
+                          }
+                          moveIdeaAnswer(currentQuestion.id, baseOpts, idx, 1);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-[#DFD8C8] text-xs font-bold text-[#143628] hover:bg-[#E6F2EC] disabled:opacity-30 cursor-pointer"
+                      >
+                        ↓
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
+
+          {currentQuestion.type === "RESUME_TEXTE" && (() => {
+            const currentText = (answers[currentQuestion.id] || [])[0] || "";
+            const wordsCount = currentText.trim()
+              ? currentText.trim().split(/\s+/).length
+              : 0;
+            return (
+              <div className="space-y-2">
+                <textarea
+                  rows={4}
+                  value={currentText}
+                  onChange={(e) =>
+                    setAnswers((prev) => ({
+                      ...prev,
+                      [currentQuestion.id]: [e.target.value],
+                    }))
+                  }
+                  placeholder="Write a short summary (2-3 sentences) of the text in your own words..."
+                  className="w-full p-4 rounded-2xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm leading-relaxed text-[#143628] focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
+                />
+                <div className="flex justify-end text-xs text-[#6B8277]">
+                  {wordsCount} mot(s)
+                </div>
+              </div>
+            );
+          })()}
 
           {currentQuestion.type === "TEXTE_A_TROUS" &&
           currentQuestion.prompt.includes("___") ? (

@@ -70,11 +70,56 @@ const STOP_WORDS = new Set([
   "on",
   "que",
   "qui",
+  "dans",
+  "pour",
+  "avec",
+  "sans",
+  "sur",
+  "par",
+  "plus",
+  "mais",
+  "donc",
   "the",
   "a",
   "an",
   "it",
   "is",
+  "are",
+  "was",
+  "were",
+  "to",
+  "of",
+  "in",
+  "on",
+  "at",
+  "for",
+  "with",
+  "and",
+  "or",
+  "but",
+  "that",
+  "this",
+  "these",
+  "those",
+  "from",
+  "about",
+  "into",
+  "their",
+  "they",
+  "them",
+  "have",
+  "has",
+  "had",
+  "can",
+  "will",
+  "would",
+  "should",
+  "text",
+  "author",
+  "passage",
+  "explains",
+  "shows",
+  "talks",
 ]);
 
 export function normalizeBase(str: string): string {
@@ -139,7 +184,6 @@ function allowedTyposForLength(len: number, level: PrecisionLevel): number {
     if (len <= 11) return 2;
     return 3;
   }
-  // TRES_SOUPLE
   if (len <= 2) return 0;
   if (len <= 5) return 1;
   if (len <= 9) return 2;
@@ -171,7 +215,6 @@ function matchSingleVariant(
   const eTrim = expectedRaw.trim();
   if (!gTrim || !eTrim) return false;
 
-  // Protection des valeurs numériques / dates (ex: 1914 != 1918, 3,14 == 3.14)
   if (isPureNumeric(eTrim)) {
     return (
       isPureNumeric(gTrim) &&
@@ -193,18 +236,13 @@ function matchSingleVariant(
 
   if (gClean === eClean) return true;
 
-  // Comparaison globale avec distance de Levenshtein (gère lettres oubliées, espaces oubliés, inversions)
   const gCompact = gClean.replace(/\s+/g, "");
   const eCompact = eClean.replace(/\s+/g, "");
   const totalMaxTypos = allowedTyposForLength(eCompact.length, level);
-  if (
-    totalMaxTypos > 0 &&
-    levenshtein(gCompact, eCompact) <= totalMaxTypos
-  ) {
+  if (totalMaxTypos > 0 && levenshtein(gCompact, eCompact) <= totalMaxTypos) {
     return true;
   }
 
-  // Comparaison mot à mot pour les expressions à plusieurs mots
   const gWords = gClean.split(" ").filter(Boolean);
   const eWords = eClean.split(" ").filter(Boolean);
 
@@ -215,15 +253,17 @@ function matchSingleVariant(
     if (allWordsOk) return true;
   }
 
-  // En mode SOUPLE : si l'élève rédige une petite phrase contenant la réponse attendue (ex: "c'est la fotosynthese")
-  if (level === "SOUPLE" && gWords.length > eWords.length && gWords.length <= eWords.length + 5) {
+  if (
+    level === "SOUPLE" &&
+    gWords.length > eWords.length &&
+    gWords.length <= eWords.length + 5
+  ) {
     const allExpectedPresent = eWords.every((ew) =>
       gWords.some((gw) => wordsMatch(gw, ew, "SOUPLE"))
     );
     if (allExpectedPresent) return true;
   }
 
-  // En mode TRES_SOUPLE : validation par mots-clés essentiels (>= 70% des mots-clés retrouvés)
   if (level === "TRES_SOUPLE") {
     const matchedKeywords = eWords.filter((ew) =>
       gWords.some((gw) => wordsMatch(gw, ew, "TRES_SOUPLE"))
@@ -240,7 +280,9 @@ export function evaluateWrittenAnswer(
   acceptedVariants: string[],
   precisionLevel: PrecisionLevel = "SOUPLE"
 ): boolean {
-  const validGiven = (givenAnswers || []).map((v) => String(v || "").trim()).filter(Boolean);
+  const validGiven = (givenAnswers || [])
+    .map((v) => String(v || "").trim())
+    .filter(Boolean);
   const validExpected = (acceptedVariants || [])
     .flatMap((v) => String(v || "").split(/\s*\|\s*/))
     .map((v) => v.trim())
@@ -252,4 +294,36 @@ export function evaluateWrittenAnswer(
   return validExpected.some((variant) =>
     matchSingleVariant(userResponse, variant, precisionLevel)
   );
+}
+
+export function evaluateSummaryAnswer(
+  givenSummary: string,
+  expectedSummaries: string[]
+): boolean {
+  const gBase = normalizeBase(givenSummary);
+  const gAllWords = gBase.split(" ").filter(Boolean);
+  if (gAllWords.length < 6) return false;
+
+  const gContentWords = gAllWords.filter(
+    (w) => w.length >= 3 && !STOP_WORDS.has(w)
+  );
+  if (gContentWords.length < 4) return false;
+
+  const variants = (expectedSummaries || [])
+    .map((v) => String(v || "").trim())
+    .filter(Boolean);
+  if (variants.length === 0) return false;
+
+  return variants.some((variant) => {
+    const eWords = normalizeBase(variant)
+      .split(" ")
+      .filter((w) => w.length >= 4 && !STOP_WORDS.has(w));
+    if (eWords.length === 0) return false;
+
+    const matched = eWords.filter((ew) =>
+      gContentWords.some((gw) => wordsMatch(gw, ew, "SOUPLE"))
+    ).length;
+
+    return matched / eWords.length >= 0.5;
+  });
 }

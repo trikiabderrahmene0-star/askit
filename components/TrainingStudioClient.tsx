@@ -30,6 +30,9 @@ import {
   Sparkles,
   Upload,
   Link2,
+  BookOpen,
+  ArrowUp,
+  ArrowDown,
 } from "lucide-react";
 import SubjectSelect from "@/components/SubjectSelect";
 import {
@@ -45,7 +48,11 @@ export interface QuestionItem {
     | "QCM_MULTIPLE"
     | "VRAI_FAUX"
     | "REPONSE_COURTE"
-    | "TEXTE_A_TROUS";
+    | "TEXTE_A_TROUS"
+    | "IN_WHICH_PARAGRAPH"
+    | "SYNONYME_OPPOSE"
+    | "ORDRE_IDEES"
+    | "RESUME_TEXTE";
   prompt: string;
   options: string[];
   correctAnswers: string[];
@@ -86,6 +93,7 @@ interface TrainingStudioClientProps {
 }
 
 const EXERCISE_TYPES = [
+  { id: "ETUDE_DE_TEXTE", label: "Étude de texte" },
   { id: "QCM_UNIQUE", label: "QCM (Choix unique)" },
   { id: "QCM_MULTIPLE", label: "QCM (Choix multiple)" },
   { id: "REPONSE_COURTE", label: "Réponses courtes" },
@@ -97,9 +105,25 @@ const EXERCISE_TYPES = [
 const QUESTION_TYPE_OPTIONS: { id: QuestionItem["type"]; label: string }[] = [
   { id: "QCM_UNIQUE", label: "QCM (Choix unique)" },
   { id: "QCM_MULTIPLE", label: "QCM (Choix multiple)" },
-  { id: "VRAI_FAUX", label: "Vrai / Faux" },
+  { id: "VRAI_FAUX", label: "Vrai / Faux (True / False)" },
+  { id: "SYNONYME_OPPOSE", label: "Synonyme / Opposé" },
+  { id: "IN_WHICH_PARAGRAPH", label: "In which paragraph...?" },
+  { id: "ORDRE_IDEES", label: "Idées dans l'ordre" },
+  { id: "RESUME_TEXTE", label: "Petit résumé du texte" },
   { id: "REPONSE_COURTE", label: "Réponse courte (écrite)" },
   { id: "TEXTE_A_TROUS", label: "Texte à trous (écrit)" },
+];
+
+const STUDY_SUBTYPE_CHOICES: {
+  id: QuestionItem["type"];
+  label: string;
+}[] = [
+  { id: "QCM_UNIQUE", label: "QCM" },
+  { id: "VRAI_FAUX", label: "Vrai / Faux" },
+  { id: "SYNONYME_OPPOSE", label: "Synonymes & Opposés" },
+  { id: "IN_WHICH_PARAGRAPH", label: "In which paragraph" },
+  { id: "ORDRE_IDEES", label: "Ordre des idées" },
+  { id: "RESUME_TEXTE", label: "Petit résumé" },
 ];
 
 const VISUAL_STYLE_OPTIONS: { id: VisualStylePreference; label: string }[] = [
@@ -110,6 +134,19 @@ const VISUAL_STYLE_OPTIONS: { id: VisualStylePreference; label: string }[] = [
 
 const DIFFICULTIES = ["Facile", "Intermédiaire", "Difficile", "Adaptatif"];
 const LANGUAGES = ["Français", "Anglais", "Espagnol", "Allemand", "Arabe"];
+
+function shuffleIdeas(list: string[]): string[] {
+  if (list.length <= 1) return [...list];
+  const copy = [...list];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  if (copy.every((v, idx) => v === list[idx])) {
+    return [...list.slice(1), list[0]];
+  }
+  return copy;
+}
 
 async function compressImageToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -161,6 +198,23 @@ export default function TrainingStudioClient({
   const [defaultPrecision, setDefaultPrecision] =
     useState<PrecisionLevel>("SOUPLE");
 
+  // Paramètres spécifiques : Étude de texte
+  const [textTopic, setTextTopic] = useState("");
+  const [textLength, setTextLength] = useState<"SHORT" | "MEDIUM" | "LONG">(
+    "MEDIUM"
+  );
+  const [studyQuestionTypes, setStudyQuestionTypes] = useState<
+    QuestionItem["type"][]
+  >([
+    "QCM_UNIQUE",
+    "VRAI_FAUX",
+    "SYNONYME_OPPOSE",
+    "IN_WHICH_PARAGRAPH",
+    "ORDRE_IDEES",
+    "RESUME_TEXTE",
+  ]);
+  const [regeneratingText, setRegeneratingText] = useState(false);
+
   // Options images / schémas
   const [includeImages, setIncludeImages] = useState(false);
   const [imageQuestionCount, setImageQuestionCount] = useState(2);
@@ -169,7 +223,7 @@ export default function TrainingStudioClient({
   const [urlInputOpenId, setUrlInputOpenId] = useState<string | null>(null);
   const [tempImageUrl, setTempImageUrl] = useState("");
 
-  // Instructions & Ancrage cours
+  // Instructions & Texte support
   const [instructions, setInstructions] = useState("");
   const [sourceContent, setSourceContent] = useState("");
 
@@ -202,6 +256,16 @@ export default function TrainingStudioClient({
     setExerciseType("MIXTE");
     setQuestionCount(5);
     setDefaultPrecision("SOUPLE");
+    setTextTopic("");
+    setTextLength("MEDIUM");
+    setStudyQuestionTypes([
+      "QCM_UNIQUE",
+      "VRAI_FAUX",
+      "SYNONYME_OPPOSE",
+      "IN_WHICH_PARAGRAPH",
+      "ORDRE_IDEES",
+      "RESUME_TEXTE",
+    ]);
     setIncludeImages(false);
     setImageQuestionCount(2);
     setImageStyle("AUTO");
@@ -219,6 +283,28 @@ export default function TrainingStudioClient({
     setResultRelease(isExam ? "DEFERRED" : "IMMEDIATE");
     setQuestions([]);
     setErrorMsg("");
+  }
+
+  function handleSelectExerciseType(newType: string) {
+    setExerciseType(newType);
+    if (newType === "ETUDE_DE_TEXTE") {
+      if (!subject.trim()) {
+        setSubject("Anglais");
+        setLanguage("Anglais");
+      }
+      if (questionCount === 5) {
+        setQuestionCount(8);
+      }
+    }
+  }
+
+  function toggleStudySubtype(subType: QuestionItem["type"]) {
+    setStudyQuestionTypes((prev) => {
+      if (prev.includes(subType)) {
+        return prev.length > 1 ? prev.filter((item) => item !== subType) : prev;
+      }
+      return [...prev, subType];
+    });
   }
 
   function startEditSession(item: AssessmentRecord) {
@@ -280,7 +366,10 @@ export default function TrainingStudioClient({
     setImageQuestionCount(imagesCount > 0 ? imagesCount : Math.min(2, qLen));
 
     const firstWritten = clonedQuestions.find(
-      (q) => q.type === "REPONSE_COURTE" || q.type === "TEXTE_A_TROUS"
+      (q) =>
+        q.type === "REPONSE_COURTE" ||
+        q.type === "TEXTE_A_TROUS" ||
+        q.type === "SYNONYME_OPPOSE"
     );
     setDefaultPrecision(firstWritten?.precisionLevel || "SOUPLE");
 
@@ -293,7 +382,9 @@ export default function TrainingStudioClient({
     setDefaultPrecision(level);
     setQuestions((prev) =>
       prev.map((q) =>
-        q.type === "REPONSE_COURTE" || q.type === "TEXTE_A_TROUS"
+        q.type === "REPONSE_COURTE" ||
+        q.type === "TEXTE_A_TROUS" ||
+        q.type === "SYNONYME_OPPOSE"
           ? { ...q, precisionLevel: level }
           : q
       )
@@ -307,9 +398,14 @@ export default function TrainingStudioClient({
   }
 
   async function handleGenerateAll() {
-    if (!subject.trim()) {
+    const effectiveSubject =
+      subject.trim() || (exerciseType === "ETUDE_DE_TEXTE" ? "Anglais" : "");
+    if (!effectiveSubject) {
       setErrorMsg("Veuillez renseigner la matière avant de générer.");
       return;
+    }
+    if (!subject.trim()) {
+      setSubject(effectiveSubject);
     }
 
     setGenerating(true);
@@ -320,13 +416,16 @@ export default function TrainingStudioClient({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          subject,
+          subject: effectiveSubject,
           language,
           difficulty,
           exerciseType,
           questionCount,
           instructions,
           sourceContent,
+          textTopic,
+          textLength,
+          studyQuestionTypes,
           includeImages,
           imageQuestionCount: includeImages ? imageQuestionCount : 0,
           imageStyle,
@@ -338,21 +437,65 @@ export default function TrainingStudioClient({
       if (!res.ok) {
         setErrorMsg(data.error || "Erreur lors de la génération");
       } else {
+        if (data.readingText && !sourceContent.trim()) {
+          setSourceContent(data.readingText);
+        }
         const enriched = (data.questions || []).map((q: QuestionItem) => ({
           ...q,
-          precisionLevel: defaultPrecision,
+          precisionLevel:
+            q.type === "SYNONYME_OPPOSE" ? "MODERE" : defaultPrecision,
         }));
         setQuestions(enriched);
         if (!title.trim()) {
-          setTitle(
-            isExam ? `Examen — ${subject}` : `Entraînement — ${subject}`
-          );
+          if (exerciseType === "ETUDE_DE_TEXTE") {
+            setTitle(
+              isExam
+                ? `Examen Étude de texte — ${effectiveSubject}`
+                : `Étude de texte — ${effectiveSubject}`
+            );
+          } else {
+            setTitle(
+              isExam
+                ? `Examen — ${effectiveSubject}`
+                : `Entraînement — ${effectiveSubject}`
+            );
+          }
         }
       }
     } catch {
       setErrorMsg("Erreur réseau pendant la génération.");
     } finally {
       setGenerating(false);
+    }
+  }
+
+  async function handleRegenerateReadingText() {
+    setRegeneratingText(true);
+    setErrorMsg("");
+    try {
+      const res = await fetch("/api/ai/generate-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          generateTextOnly: true,
+          subject: subject.trim() || "Anglais",
+          language,
+          difficulty,
+          textTopic,
+          textLength,
+          instructions,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.readingText) {
+        setSourceContent(data.readingText);
+      } else {
+        setErrorMsg(data.error || "Impossible de régénérer le texte.");
+      }
+    } catch {
+      setErrorMsg("Erreur réseau lors de la génération du texte.");
+    } finally {
+      setRegeneratingText(false);
     }
   }
 
@@ -365,12 +508,13 @@ export default function TrainingStudioClient({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          subject,
+          subject: subject.trim() || "Anglais",
           language,
           difficulty,
           exerciseType,
           instructions,
           sourceContent,
+          studyQuestionTypes,
           includeImages: withImage,
           imageQuestionCount: withImage ? 1 : 0,
           imageStyle,
@@ -456,6 +600,37 @@ export default function TrainingStudioClient({
             correctAnswers: ["Vrai"],
           };
         }
+        if (newType === "IN_WHICH_PARAGRAPH") {
+          const paraOpts = [
+            "Paragraph 1",
+            "Paragraph 2",
+            "Paragraph 3",
+            "Paragraph 4",
+          ];
+          return {
+            ...q,
+            type: newType,
+            options: paraOpts,
+            correctAnswers: ["Paragraph 1"],
+          };
+        }
+        if (newType === "ORDRE_IDEES") {
+          const ideas =
+            q.correctAnswers.length >= 2
+              ? q.correctAnswers
+              : [
+                  "Première idée du texte",
+                  "Deuxième idée du texte",
+                  "Troisième idée du texte",
+                  "Quatrième idée du texte",
+                ];
+          return {
+            ...q,
+            type: newType,
+            correctAnswers: ideas,
+            options: shuffleIdeas(ideas),
+          };
+        }
         if (newType === "QCM_UNIQUE" || newType === "QCM_MULTIPLE") {
           const isOldVf =
             q.options.length === 2 &&
@@ -478,7 +653,7 @@ export default function TrainingStudioClient({
           type: newType,
           options: [],
           correctAnswers:
-            q.correctAnswers.length > 0 ? q.correctAnswers : [""],
+            q.correctAnswers.length > 0 ? [q.correctAnswers[0]] : [""],
           precisionLevel: q.precisionLevel || defaultPrecision,
         };
       })
@@ -505,9 +680,13 @@ export default function TrainingStudioClient({
       prev.map((q) => {
         if (q.id !== qId) return q;
         const nextNum = q.options.length + 1;
+        const label =
+          q.type === "IN_WHICH_PARAGRAPH"
+            ? `Paragraph ${nextNum}`
+            : `Choix ${nextNum}`;
         return {
           ...q,
-          options: [...q.options, `Choix ${nextNum}`],
+          options: [...q.options, label],
         };
       })
     );
@@ -534,7 +713,11 @@ export default function TrainingStudioClient({
     setQuestions((prev) =>
       prev.map((q) => {
         if (q.id !== qId) return q;
-        if (q.type === "QCM_UNIQUE" || q.type === "VRAI_FAUX") {
+        if (
+          q.type === "QCM_UNIQUE" ||
+          q.type === "VRAI_FAUX" ||
+          q.type === "IN_WHICH_PARAGRAPH"
+        ) {
           return { ...q, correctAnswers: [optionValue] };
         }
         const exists = q.correctAnswers.includes(optionValue);
@@ -543,6 +726,73 @@ export default function TrainingStudioClient({
           correctAnswers: exists
             ? q.correctAnswers.filter((c) => c !== optionValue)
             : [...q.correctAnswers, optionValue],
+        };
+      })
+    );
+  }
+
+  // Gestion de l'ordre des idées (ORDRE_IDEES)
+  function updateOrderedIdea(qId: string, idx: number, val: string) {
+    setQuestions((prev) =>
+      prev.map((q) => {
+        if (q.id !== qId) return q;
+        const nextOrdered = [...q.correctAnswers];
+        nextOrdered[idx] = val;
+        return {
+          ...q,
+          correctAnswers: nextOrdered,
+          options: shuffleIdeas(nextOrdered),
+        };
+      })
+    );
+  }
+
+  function moveOrderedIdea(qId: string, idx: number, dir: -1 | 1) {
+    setQuestions((prev) =>
+      prev.map((q) => {
+        if (q.id !== qId) return q;
+        const targetIdx = idx + dir;
+        if (targetIdx < 0 || targetIdx >= q.correctAnswers.length) return q;
+        const nextOrdered = [...q.correctAnswers];
+        [nextOrdered[idx], nextOrdered[targetIdx]] = [
+          nextOrdered[targetIdx],
+          nextOrdered[idx],
+        ];
+        return {
+          ...q,
+          correctAnswers: nextOrdered,
+          options: shuffleIdeas(nextOrdered),
+        };
+      })
+    );
+  }
+
+  function addOrderedIdea(qId: string) {
+    setQuestions((prev) =>
+      prev.map((q) => {
+        if (q.id !== qId) return q;
+        const nextOrdered = [
+          ...q.correctAnswers,
+          `Idée ${q.correctAnswers.length + 1}`,
+        ];
+        return {
+          ...q,
+          correctAnswers: nextOrdered,
+          options: shuffleIdeas(nextOrdered),
+        };
+      })
+    );
+  }
+
+  function removeOrderedIdea(qId: string, idx: number) {
+    setQuestions((prev) =>
+      prev.map((q) => {
+        if (q.id !== qId || q.correctAnswers.length <= 2) return q;
+        const nextOrdered = q.correctAnswers.filter((_, i) => i !== idx);
+        return {
+          ...q,
+          correctAnswers: nextOrdered,
+          options: shuffleIdeas(nextOrdered),
         };
       })
     );
@@ -562,9 +812,7 @@ export default function TrainingStudioClient({
   function addAcceptedAnswer(qId: string) {
     setQuestions((prev) =>
       prev.map((q) =>
-        q.id === qId
-          ? { ...q, correctAnswers: [...q.correctAnswers, ""] }
-          : q
+        q.id === qId ? { ...q, correctAnswers: [...q.correctAnswers, ""] } : q
       )
     );
   }
@@ -608,7 +856,12 @@ export default function TrainingStudioClient({
     }
 
     const cleanedQuestions = questions.map((q) => {
-      if (q.type === "REPONSE_COURTE" || q.type === "TEXTE_A_TROUS") {
+      if (
+        q.type === "REPONSE_COURTE" ||
+        q.type === "TEXTE_A_TROUS" ||
+        q.type === "SYNONYME_OPPOSE" ||
+        q.type === "RESUME_TEXTE"
+      ) {
         const filtered = q.correctAnswers
           .map((a) => String(a || "").trim())
           .filter(Boolean);
@@ -616,6 +869,19 @@ export default function TrainingStudioClient({
           ...q,
           correctAnswers: filtered.length > 0 ? filtered : [""],
           precisionLevel: q.precisionLevel || defaultPrecision,
+        };
+      }
+      if (q.type === "ORDRE_IDEES") {
+        const ordered = q.correctAnswers
+          .map((a) => String(a || "").trim())
+          .filter(Boolean);
+        return {
+          ...q,
+          correctAnswers: ordered,
+          options:
+            q.options.length === ordered.length
+              ? q.options
+              : shuffleIdeas(ordered),
         };
       }
       return q;
@@ -720,8 +986,8 @@ export default function TrainingStudioClient({
             </h1>
             <p className="text-sm text-[#5C7469] mt-1">
               {isExam
-                ? "Évaluations officielles à tentative unique, figures/schémas intégrés et synchronisation avec le bulletin."
-                : "Créez des exercices interactifs avec schémas mathématiques, photos, réponses multiples et précision réglable."}
+                ? "Évaluations officielles, études de texte en anglais, figures intégrées et synchronisation avec le bulletin."
+                : "Créez des entraînements ou études de texte complètes (QCM, Vrai/Faux, synonymes/opposés, paragraphes, ordre des idées, résumé)."}
             </p>
           </div>
 
@@ -765,8 +1031,8 @@ export default function TrainingStudioClient({
             </h2>
             <p className="text-sm text-[#5C7469] max-w-md mx-auto mt-1 mb-6">
               {isExam
-                ? "Créez votre premier examen noté avec figures géométriques ou photos."
-                : "Cliquez sur « Nouvelle session » pour générer des exercices avec ou sans schémas et photos."}
+                ? "Créez votre premier examen noté ou une étude de texte complète."
+                : "Cliquez sur « Nouvelle session » pour générer un entraînement ou une étude de texte."}
             </p>
             <button
               onClick={() => {
@@ -785,6 +1051,8 @@ export default function TrainingStudioClient({
               const imgCount = (item.questions || []).filter((q) =>
                 Boolean(q.imageUrl)
               ).length;
+              const isStudy = item.exercise_type === "ETUDE_DE_TEXTE";
+
               return (
                 <motion.div
                   key={item.id}
@@ -809,6 +1077,12 @@ export default function TrainingStudioClient({
                     </h3>
 
                     <div className="mt-4 flex flex-wrap gap-2 text-xs text-[#4A6358]">
+                      {isStudy && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-50 text-amber-900 border border-amber-200 font-semibold">
+                          <BookOpen className="w-3 h-3"/>
+                          Étude de texte
+                        </span>
+                      )}
                       <span className="px-2.5 py-1 rounded-md bg-[#F7F4EB]">
                         {item.questions?.length || 0} questions
                       </span>
@@ -860,7 +1134,7 @@ export default function TrainingStudioClient({
                       <button
                         type="button"
                         onClick={() => startEditSession(item)}
-                        title="Modifier le temps, les paramètres, les questions et les images"
+                        title="Modifier le temps, le texte, les questions et les réponses"
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F7F4EB] hover:bg-[#E5DFD0] text-[#143628] text-xs font-semibold transition cursor-pointer"
                       >
                         <Pencil className="w-3.5 h-3.5"/>
@@ -894,6 +1168,7 @@ export default function TrainingStudioClient({
   // VUE 2 : STUDIO DE CRÉATION & ÉDITION
   // =========================================================================
   const isEditing = Boolean(editingSessionId);
+  const isStudyMode = exerciseType === "ETUDE_DE_TEXTE";
 
   return (
     <div className="space-y-6 pb-16">
@@ -919,7 +1194,7 @@ export default function TrainingStudioClient({
                 : "Studio de création — Entraînement"}
             </h1>
             <p className="text-xs text-[#5C7469]">
-              Choisissez le nombre de questions illustrées (figures géométriques, graphiques ou photos) et éditez chaque visuel librement.
+              Configurez vos exercices ou une étude de texte complète avec temps global, barème et ciblage.
             </p>
           </div>
         </div>
@@ -976,9 +1251,11 @@ export default function TrainingStudioClient({
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder={
-                    isExam
-                      ? "ex: Contrôle Bilan — Géométrie & Triangles"
-                      : "ex: Révisions — Théorème de Pythagore"
+                    isStudyMode
+                      ? "ex: Reading Comprehension — Technology & Youth"
+                      : isExam
+                      ? "ex: Contrôle Bilan — Chapitre 3"
+                      : "ex: Révisions Chapitre 3"
                   }
                   className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
                 />
@@ -1062,19 +1339,99 @@ export default function TrainingStudioClient({
                     <button
                       key={t.id}
                       type="button"
-                      onClick={() => setExerciseType(t.id)}
-                      className={`px-3 py-2.5 rounded-xl text-xs font-semibold border text-left transition cursor-pointer ${
+                      onClick={() => handleSelectExerciseType(t.id)}
+                      className={`px-3 py-2.5 rounded-xl text-xs font-semibold border text-left transition cursor-pointer flex items-center gap-1.5 ${
                         selected
                           ? "bg-[#143628] text-white border-[#143628]"
                           : "bg-[#FAF9F5] text-[#143628] border-[#DFD8C8] hover:bg-[#F1ECE0]"
                       }`}
                     >
-                      {t.label}
+                      {t.id === "ETUDE_DE_TEXTE" && (
+                        <BookOpen className="w-3.5 h-3.5 shrink-0"/>
+                      )}
+                      <span>{t.label}</span>
                     </button>
                   );
                 })}
               </div>
             </div>
+
+            {/* BLOC DÉDIÉ : CONFIGURATION ÉTUDE DE TEXTE */}
+            {isStudyMode && (
+              <div className="p-4 rounded-2xl bg-[#E6F2EC]/70 border border-[#C6E0D3] space-y-3.5">
+                <div className="flex items-center gap-2">
+                  <BookOpen className="w-4 h-4 text-[#143628]"/>
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-wider text-[#143628]">
+                      Configuration de l&apos;étude de texte ({language})
+                    </p>
+                    <p className="text-[11px] text-[#4A6358]">
+                      L&apos;IA génère automatiquement le texte structuré en paragraphes puis crée les questions sélectionnées ci-dessous.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#143628] mb-1">
+                      Thème du texte (optionnel)
+                    </label>
+                    <input
+                      type="text"
+                      value={textTopic}
+                      onChange={(e) => setTextTopic(e.target.value)}
+                      placeholder="ex: Social media, Climate change, London..."
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-[#DFD8C8] text-xs text-[#143628]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#143628] mb-1">
+                      Longueur du texte
+                    </label>
+                    <select
+                      value={textLength}
+                      onChange={(e) =>
+                        setTextLength(
+                          e.target.value as "SHORT" | "MEDIUM" | "LONG"
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-[#DFD8C8] text-xs font-semibold text-[#143628]"
+                    >
+                      <option value="SHORT">Court — 3 paragraphes (~180 mots)</option>
+                      <option value="MEDIUM">Moyen — 4 paragraphes (~260 mots)</option>
+                      <option value="LONG">Long — 5 paragraphes (~350 mots)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-[#143628] mb-1.5">
+                    Types de questions inclus dans l&apos;étude :
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {STUDY_SUBTYPE_CHOICES.map((st) => {
+                      const active = studyQuestionTypes.includes(st.id);
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => toggleStudySubtype(st.id)}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                            active
+                              ? "bg-[#143628] text-white border-[#143628]"
+                              : "bg-white text-[#143628] border-[#DFD8C8] hover:border-[#2D6A4F]"
+                          }`}
+                        >
+                          {active ? "✓ " : "+ "}
+                          {st.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* BLOC : QUESTIONS AVEC IMAGE / SCHÉMA */}
             <div className="p-4 rounded-2xl bg-[#FAF9F5] border border-[#DFD8C8] space-y-3">
@@ -1088,7 +1445,7 @@ export default function TrainingStudioClient({
                       Questions avec image ou schéma
                     </p>
                     <p className="text-[11px] text-[#5C7469]">
-                      Figures géométriques, courbes, graphiques ou photos générés automatiquement par l&apos;IA.
+                      Figures géométriques, graphiques ou photos générés automatiquement par l&apos;IA.
                     </p>
                   </div>
                 </div>
@@ -1173,7 +1530,7 @@ export default function TrainingStudioClient({
                   <span>Degré de précision des réponses écrites</span>
                 </label>
                 <span className="text-[11px] font-semibold text-[#2D6A4F]">
-                  Appliqué à toutes les questions écrites
+                  Appliqué aux réponses courtes & synonymes
                 </span>
               </div>
 
@@ -1209,7 +1566,10 @@ export default function TrainingStudioClient({
           <div className="bg-white rounded-2xl border border-[#E5DFD0] p-6 space-y-5 shadow-xs">
             <h2 className="text-base font-bold text-[#143628] flex items-center gap-2">
               <FileText className="w-4 h-4 text-[#2D6A4F]"/>
-              2. Instructions & Ancrage exclusif sur le cours
+              2.{" "}
+              {isStudyMode
+                ? "Consignes & Texte support de l'étude"
+                : "Instructions & Ancrage exclusif sur le cours"}
             </h2>
 
             <div>
@@ -1220,20 +1580,30 @@ export default function TrainingStudioClient({
                 rows={3}
                 value={instructions}
                 onChange={(e) => setInstructions(e.target.value)}
-                placeholder="Décrivez les notions précises à évaluer, les figures à tracer ou les pièges à éviter..."
+                placeholder={
+                  isStudyMode
+                    ? "Précisez le niveau grammatical visé, les temps verbaux ou les consignes particulières..."
+                    : "Décrivez les notions précises à évaluer, les pièges à éviter et le style des questions..."
+                }
                 className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
               />
             </div>
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-[#143628] mb-1.5">
-                Contenu du cours (optionnel — collez votre texte ici)
+                {isStudyMode
+                  ? "Texte support (laissez vide pour que l'IA le génère automatiquement, ou collez votre propre texte)"
+                  : "Contenu du cours (optionnel — collez votre texte ici)"}
               </label>
               <textarea
-                rows={5}
+                rows={6}
                 value={sourceContent}
                 onChange={(e) => setSourceContent(e.target.value)}
-                placeholder="Collez ici le texte ou le résumé de votre cours. L'outil générera les questions exclusivement à partir de ce contenu..."
+                placeholder={
+                  isStudyMode
+                    ? "Laissez vide : lors du clic sur « Générer l'étude de texte », l'IA rédigera automatiquement le texte en anglais avec ses paragraphes numérotés ici."
+                    : "Collez ici le texte ou le résumé de votre cours. L'outil générera les questions exclusivement à partir de ce contenu..."
+                }
                 className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
               />
             </div>
@@ -1379,7 +1749,7 @@ export default function TrainingStudioClient({
             <div className="space-y-2">
               <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#143628]">
                 <Clock className="w-3.5 h-3.5 text-[#2D6A4F]"/>
-                Chronomètre / Durée
+                Chronomètre / Temps total
               </label>
               <select
                 value={timerMode}
@@ -1465,14 +1835,26 @@ export default function TrainingStudioClient({
                 {generating ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin"/>
-                    <span>Génération en cours...</span>
+                    <span>
+                      {isStudyMode
+                        ? "Génération du texte et des questions..."
+                        : "Génération en cours..."}
+                    </span>
                   </>
                 ) : (
                   <>
-                    <GraduationCap className="w-4 h-4"/>
+                    {isStudyMode ? (
+                      <BookOpen className="w-4 h-4"/>
+                    ) : (
+                      <GraduationCap className="w-4 h-4"/>
+                    )}
                     <span>
                       {isEditing
-                        ? "Régénérer toutes les questions"
+                        ? "Tout régénérer"
+                        : isStudyMode
+                        ? isExam
+                          ? "Générer l'examen d'étude de texte"
+                          : "Générer l'étude de texte"
                         : isExam
                         ? "Générer l'examen"
                         : "Générer la session"}
@@ -1496,6 +1878,54 @@ export default function TrainingStudioClient({
         </div>
       </div>
 
+      {/* ÉDITEUR DU TEXTE SUPPORT (ÉTUDE DE TEXTE) */}
+      <AnimatePresence>
+        {(isStudyMode || sourceContent.trim()) && questions.length > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="bg-white rounded-3xl border border-[#C6E0D3] p-6 sm:p-8 shadow-sm space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#E6F2EC] text-[#143628] flex items-center justify-center">
+                  <BookOpen className="w-5 h-5"/>
+                </div>
+                <div>
+                  <h2 className="text-lg font-bold text-[#143628]">
+                    Texte de l&apos;étude (affiché aux élèves pendant l&apos;épreuve)
+                  </h2>
+                  <p className="text-xs text-[#5C7469]">
+                    Vous pouvez modifier librement le texte ci-dessous avant de publier.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={regeneratingText}
+                onClick={handleRegenerateReadingText}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] text-xs font-bold transition cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${regeneratingText ? "animate-spin" : ""}`} />
+                <span>
+                  {regeneratingText
+                    ? "Génération du texte..."
+                    : "Régénérer uniquement le texte"}
+                </span>
+              </button>
+            </div>
+
+            <textarea
+              rows={9}
+              value={sourceContent}
+              onChange={(e) => setSourceContent(e.target.value)}
+              className="w-full p-4 rounded-2xl bg-[#FAF9F5] border border-[#DFD8C8] text-sm leading-relaxed text-[#143628] focus:outline-none focus:ring-2 focus:ring-[#2D6A4F]"
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* ÉDITEUR INTERACTIF DES QUESTIONS, VISUELS & CHOIX */}
       <AnimatePresence>
         {questions.length > 0 && (
@@ -1507,10 +1937,10 @@ export default function TrainingStudioClient({
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#EFECE2] pb-4">
               <div>
                 <h2 className="text-xl font-bold text-[#143628]">
-                  Édition des questions & visuels ({questions.length} questions)
+                  Édition des questions & réponses ({questions.length} questions)
                 </h2>
                 <p className="text-xs text-[#5C7469]">
-                  Ajoutez, régénérez ou importez une figure/photo sur n&apos;importe quelle question, et modifiez les réponses attendues.
+                  Modifiez les énoncés, les choix, l&apos;ordre des idées ou le résumé modèle avant publication.
                 </p>
               </div>
 
@@ -1529,9 +1959,13 @@ export default function TrainingStudioClient({
                 const isRegenerating = regeneratingId === q.id;
                 const isVisualLoading = visualLoadingId === q.id;
                 const isMultipleChoice =
-                  q.type === "QCM_UNIQUE" || q.type === "QCM_MULTIPLE";
+                  q.type === "QCM_UNIQUE" ||
+                  q.type === "QCM_MULTIPLE" ||
+                  q.type === "IN_WHICH_PARAGRAPH";
                 const isWrittenQuestion =
-                  q.type === "REPONSE_COURTE" || q.type === "TEXTE_A_TROUS";
+                  q.type === "REPONSE_COURTE" ||
+                  q.type === "TEXTE_A_TROUS" ||
+                  q.type === "SYNONYME_OPPOSE";
                 const currentPrecision: PrecisionLevel =
                   q.precisionLevel || defaultPrecision;
 
@@ -1633,7 +2067,7 @@ export default function TrainingStudioClient({
                       </div>
                     </div>
 
-                    {/* GESTION DU VISUEL / SCHÉMA / PHOTO DE LA QUESTION */}
+                    {/* VISUEL OPTIONNEL */}
                     {q.imageUrl ? (
                       <div className="p-3.5 rounded-2xl bg-white border border-[#DFD8C8] space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1692,7 +2126,10 @@ export default function TrainingStudioClient({
                         <div className="rounded-xl bg-[#FAF9F5] border border-[#EFECE2] p-3 flex justify-center">
                           <img
                             src={q.imageUrl}
-                            alt={q.imageCaption || `Illustration question ${index + 1}`}
+                            alt={
+                              q.imageCaption ||
+                              `Illustration question ${index + 1}`
+                            }
                             className="max-h-60 w-auto object-contain rounded-lg"
                           />
                         </div>
@@ -1705,82 +2142,84 @@ export default function TrainingStudioClient({
                               imageCaption: e.target.value,
                             })
                           }
-                          placeholder="Légende optionnelle sous l'image (ex: Triangle ABC rectangle en A)..."
+                          placeholder="Légende optionnelle sous l'image..."
                           className="w-full px-3 py-1.5 rounded-lg bg-[#FAF9F5] border border-[#DFD8C8] text-xs text-[#4A6358]"
                         />
                       </div>
                     ) : (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={isVisualLoading}
-                          onClick={() => handleGenerateVisualForQuestion(q)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#E6F2EC] border border-[#DFD8C8] text-xs font-semibold text-[#143628] transition cursor-pointer"
-                        >
-                          <Sparkles className={`w-3.5 h-3.5 text-[#2D6A4F] ${isVisualLoading ? "animate-spin" : ""}`} />
-                          <span>
-                            {isVisualLoading
-                              ? "Génération du visuel..."
-                              : "Générer un schéma / photo IA"}
-                          </span>
-                        </button>
+                      !isStudyMode && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isVisualLoading}
+                            onClick={() => handleGenerateVisualForQuestion(q)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#E6F2EC] border border-[#DFD8C8] text-xs font-semibold text-[#143628] transition cursor-pointer"
+                          >
+                            <Sparkles className={`w-3.5 h-3.5 text-[#2D6A4F] ${isVisualLoading ? "animate-spin" : ""}`} />
+                            <span>
+                              {isVisualLoading
+                                ? "Génération du visuel..."
+                                : "Générer un schéma / photo IA"}
+                            </span>
+                          </button>
 
-                        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#EFECE2] border border-[#DFD8C8] text-xs font-semibold text-[#143628] transition cursor-pointer">
-                          <Upload className="w-3.5 h-3.5 text-[#2D6A4F]"/>
-                          <span>Importer une image</span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            className="hidden"
-                            onChange={(e) =>
-                              handleUploadImageForQuestion(
-                                q.id,
-                                e.target.files?.[0]
-                              )
-                            }
-                          />
-                        </label>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setUrlInputOpenId(
-                              urlInputOpenId === q.id ? null : q.id
-                            );
-                            setTempImageUrl("");
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#EFECE2] border border-[#DFD8C8] text-xs font-semibold text-[#143628] transition cursor-pointer"
-                        >
-                          <Link2 className="w-3.5 h-3.5 text-[#2D6A4F]"/>
-                          <span>Coller un lien</span>
-                        </button>
-
-                        {urlInputOpenId === q.id && (
-                          <div className="w-full flex items-center gap-2 pt-1">
+                          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#EFECE2] border border-[#DFD8C8] text-xs font-semibold text-[#143628] transition cursor-pointer">
+                            <Upload className="w-3.5 h-3.5 text-[#2D6A4F]"/>
+                            <span>Importer une image</span>
                             <input
-                              type="url"
-                              value={tempImageUrl}
-                              onChange={(e) => setTempImageUrl(e.target.value)}
-                              placeholder="[https://exemple.com/figure.png](https://exemple.com/figure.png)"
-                              className="flex-1 px-3 py-1.5 rounded-xl bg-white border border-[#DFD8C8] text-xs"
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) =>
+                                handleUploadImageForQuestion(
+                                  q.id,
+                                  e.target.files?.[0]
+                                )
+                              }
                             />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (tempImageUrl.trim()) {
-                                  updateQuestion(q.id, {
-                                    imageUrl: tempImageUrl.trim(),
-                                  });
-                                }
-                                setUrlInputOpenId(null);
-                              }}
-                              className="px-3 py-1.5 rounded-xl bg-[#143628] text-white text-xs font-bold cursor-pointer"
-                            >
-                              Valider
-                            </button>
-                          </div>
-                        )}
-                      </div>
+                          </label>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUrlInputOpenId(
+                                urlInputOpenId === q.id ? null : q.id
+                              );
+                              setTempImageUrl("");
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#EFECE2] border border-[#DFD8C8] text-xs font-semibold text-[#143628] transition cursor-pointer"
+                          >
+                            <Link2 className="w-3.5 h-3.5 text-[#2D6A4F]"/>
+                            <span>Coller un lien</span>
+                          </button>
+
+                          {urlInputOpenId === q.id && (
+                            <div className="w-full flex items-center gap-2 pt-1">
+                              <input
+                                type="url"
+                                value={tempImageUrl}
+                                onChange={(e) => setTempImageUrl(e.target.value)}
+                                placeholder="[https://exemple.com/figure.png](https://exemple.com/figure.png)"
+                                className="flex-1 px-3 py-1.5 rounded-xl bg-white border border-[#DFD8C8] text-xs"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (tempImageUrl.trim()) {
+                                    updateQuestion(q.id, {
+                                      imageUrl: tempImageUrl.trim(),
+                                    });
+                                  }
+                                  setUrlInputOpenId(null);
+                                }}
+                                className="px-3 py-1.5 rounded-xl bg-[#143628] text-white text-xs font-bold cursor-pointer"
+                              >
+                                Valider
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )
                     )}
 
                     <div>
@@ -1797,11 +2236,14 @@ export default function TrainingStudioClient({
                       />
                     </div>
 
+                    {/* CHOIX MULTIPLE / UNIQUE / VRAI_FAUX / IN_WHICH_PARAGRAPH */}
                     {(isMultipleChoice || q.type === "VRAI_FAUX") && (
                       <div className="space-y-2">
                         <div className="flex items-center justify-between gap-2">
                           <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5C7469]">
-                            Choix (cliquez sur la coche verte pour définir la bonne réponse)
+                            {q.type === "IN_WHICH_PARAGRAPH"
+                              ? "Paragraphes proposés (cochez le bon paragraphe)"
+                              : "Choix (cliquez sur la coche verte pour définir la bonne réponse)"}
                           </label>
                           {isMultipleChoice && (
                             <button
@@ -1810,7 +2252,11 @@ export default function TrainingStudioClient({
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-[#E6F2EC] border border-[#DFD8C8] text-[11px] font-bold text-[#143628] transition cursor-pointer"
                             >
                               <Plus className="w-3 h-3"/>
-                              <span>Ajouter un choix</span>
+                              <span>
+                                {q.type === "IN_WHICH_PARAGRAPH"
+                                  ? "Ajouter un paragraphe"
+                                  : "Ajouter un choix"}
+                              </span>
                             </button>
                           )}
                         </div>
@@ -1865,15 +2311,125 @@ export default function TrainingStudioClient({
                       </div>
                     )}
 
+                    {/* ORDRE DES IDÉES (ORDRE_IDEES) */}
+                    {q.type === "ORDRE_IDEES" && (
+                      <div className="space-y-2.5 p-3.5 rounded-xl bg-white border border-[#DFD8C8]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <label className="block text-[11px] font-bold uppercase tracking-wider text-[#143628]">
+                              Idées du texte dans le BON ORDRE (de 1 à {q.correctAnswers.length})
+                            </label>
+                            <p className="text-[11px] text-[#6B8277]">
+                              Les élèves les recevront mélangées et devront les remettre dans cet ordre exact.
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => addOrderedIdea(q.id)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] text-xs font-bold transition cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5"/>
+                            <span>Ajouter une idée</span>
+                          </button>
+                        </div>
+
+                        <div className="space-y-2">
+                          {q.correctAnswers.map((idea, ideaIdx) => (
+                            <div
+                              key={ideaIdx}
+                              className="flex items-center gap-2"
+                            >
+                              <span className="w-6 h-6 rounded-md bg-[#143628] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                                {ideaIdx + 1}
+                              </span>
+                              <input
+                                type="text"
+                                value={idea}
+                                onChange={(e) =>
+                                  updateOrderedIdea(
+                                    q.id,
+                                    ideaIdx,
+                                    e.target.value
+                                  )
+                                }
+                                className="flex-1 px-3 py-2 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-xs font-medium text-[#143628]"
+                              />
+                              <button
+                                type="button"
+                                disabled={ideaIdx === 0}
+                                onClick={() =>
+                                  moveOrderedIdea(q.id, ideaIdx, -1)
+                                }
+                                title="Monter"
+                                className="p-1.5 rounded-lg bg-[#FAF9F5] hover:bg-[#E6F2EC] text-[#143628] disabled:opacity-30 cursor-pointer"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5"/>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={
+                                  ideaIdx === q.correctAnswers.length - 1
+                                }
+                                onClick={() =>
+                                  moveOrderedIdea(q.id, ideaIdx, 1)
+                                }
+                                title="Descendre"
+                                className="p-1.5 rounded-lg bg-[#FAF9F5] hover:bg-[#E6F2EC] text-[#143628] disabled:opacity-30 cursor-pointer"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5"/>
+                              </button>
+                              {q.correctAnswers.length > 2 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    removeOrderedIdea(q.id, ideaIdx)
+                                  }
+                                  title="Supprimer"
+                                  className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5"/>
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* PETIT RÉSUMÉ DU TEXTE (RESUME_TEXTE) */}
+                    {q.type === "RESUME_TEXTE" && (
+                      <div className="space-y-2 p-3.5 rounded-xl bg-white border border-[#DFD8C8]">
+                        <label className="block text-[11px] font-bold uppercase tracking-wider text-[#143628]">
+                          Résumé modèle & Idées-clés attendues
+                        </label>
+                        <p className="text-[11px] text-[#6B8277]">
+                          La correction automatique vérifie que l&apos;élève rédige un résumé couvrant les notions principales de ce résumé modèle.
+                        </p>
+                        <textarea
+                          rows={3}
+                          value={q.correctAnswers[0] || ""}
+                          onChange={(e) =>
+                            updateAcceptedAnswer(q.id, 0, e.target.value)
+                          }
+                          placeholder="Rédigez le résumé modèle attendu (2-3 phrases)..."
+                          className="w-full px-3.5 py-2 rounded-xl bg-[#E6F2EC]/60 border border-[#2D6A4F]/50 text-xs font-medium text-[#143628]"
+                        />
+                      </div>
+                    )}
+
+                    {/* RÉPONSES MULTIPLES ACCEPTÉES (SYNONYME_OPPOSE / REPONSE_COURTE / TEXTE_A_TROUS) */}
                     {isWrittenQuestion && (
                       <div className="space-y-2.5 p-3.5 rounded-xl bg-white border border-[#DFD8C8]">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div>
                             <label className="block text-[11px] font-bold uppercase tracking-wider text-[#143628]">
-                              Réponse(s) acceptée(s) ({q.correctAnswers.length})
+                              {q.type === "SYNONYME_OPPOSE"
+                                ? `Mot(s) accepté(s) du texte (${q.correctAnswers.length})`
+                                : `Réponse(s) acceptée(s) (${q.correctAnswers.length})`}
                             </label>
                             <p className="text-[11px] text-[#6B8277]">
-                              Si l&apos;élève saisit l&apos;une de ces réponses (ou une variante selon le degré de précision choisi), sa réponse est validée.
+                              Si l&apos;élève saisit l&apos;une de ces réponses, sa réponse est validée.
                             </p>
                           </div>
 
@@ -1883,7 +2439,7 @@ export default function TrainingStudioClient({
                             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] text-xs font-bold transition cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5"/>
-                            <span>Ajouter une réponse acceptée</span>
+                            <span>Ajouter une variante</span>
                           </button>
                         </div>
 

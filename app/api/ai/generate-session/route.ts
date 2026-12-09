@@ -166,6 +166,20 @@ async function resolveVisualField(
   return {};
 }
 
+function shuffleDistinctFrom(items: string[]): string[] {
+  if (items.length <= 1) return [...items];
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  const sameOrder = copy.every((val, idx) => val === items[idx]);
+  if (sameOrder) {
+    return [...items.slice(1), items[0]];
+  }
+  return copy;
+}
+
 export async function POST(request: Request) {
   try {
     const session = await getSession();
@@ -207,6 +221,17 @@ export async function POST(request: Request) {
       imageQuestionCount = 0,
       imageStyle = "AUTO",
       generateVisualOnly = false,
+      generateTextOnly = false,
+      textTopic = "",
+      textLength = "MEDIUM",
+      studyQuestionTypes = [
+        "QCM_UNIQUE",
+        "VRAI_FAUX",
+        "SYNONYME_OPPOSE",
+        "IN_WHICH_PARAGRAPH",
+        "ORDRE_IDEES",
+        "RESUME_TEXTE",
+      ],
       targetPrompt = "",
       modelId: bodyModelId,
       extraInstructions: bodyExtraInstructions,
@@ -262,6 +287,69 @@ export async function POST(request: Request) {
       : [primaryModel];
 
     const styleChoice = (imageStyle as VisualStylePreference) || "AUTO";
+    const isReadingStudy = exerciseType === "ETUDE_DE_TEXTE";
+    const effectiveLang =
+      isReadingStudy && subject.toLowerCase().includes("anglais")
+        ? "Anglais"
+        : language;
+
+    const paragraphGoal =
+      textLength === "SHORT"
+        ? "3 paragraphes (environ 170-200 mots)"
+        : textLength === "LONG"
+        ? "5 paragraphes (environ 320-380 mots)"
+        : "4 paragraphes (environ 240-280 mots)";
+
+    // Mode dédié : régénérer uniquement le texte d'étude
+    if (generateTextOnly) {
+      const textOnlyPrompt = `Tu es un professeur expert en ${subject} (${effectiveLang}).
+Rédige un texte d'étude (Reading Comprehension passage) riche, authentique et adapté au niveau "${difficulty}" en ${effectiveLang}.
+Thème souhaité : ${textTopic.trim() || instructions.trim() || "Un sujet de société, culture ou science captivant pour les élèves"}.
+Longueur : ${paragraphGoal}.
+
+IMPORTANT : Numérote clairement chaque paragraphe au début de celui-ci exactement sous la forme :
+Paragraph 1
+[Contenu du paragraphe 1]
+
+Paragraph 2
+[Contenu du paragraphe 2]
+(etc.)
+
+Réponds UNIQUEMENT avec ce JSON :
+{
+  "readingText": "Paragraph 1\\n...\\n\\nParagraph 2\\n..."
+}`;
+
+      const errors: string[] = [];
+      for (const candidate of candidates) {
+        const res = await callModel(
+          candidate,
+          textOnlyPrompt,
+          extraInstructions
+        );
+        if (!res.ok) {
+          errors.push(res.error);
+          continue;
+        }
+        try {
+          const parsed = JSON.parse(extractJsonObject(res.text));
+          if (parsed.readingText && String(parsed.readingText).trim()) {
+            return NextResponse.json({
+              readingText: String(parsed.readingText).trim(),
+              usedModel: candidate.label,
+            });
+          }
+          errors.push(`${candidate.label} : texte vide.`);
+        } catch {
+          errors.push(`${candidate.label} : JSON invalide.`);
+        }
+      }
+
+      return NextResponse.json(
+        { error: `Impossible de générer le texte : ${errors.join(" • ")}` },
+        { status: 500 }
+      );
+    }
 
     const visualTechnicalSpec = `RÈGLES POUR LE CHAMP "visual" :
 - Si le visuel est un schéma, une figure géométrique (triangle, cercle, repère, courbe, vecteur, fraction, graphique, circuit, frise), utilise "mode": "SVG" et fournis un code SVG complet, propre et lisible dans "svg" (<svg xmlns="[http://www.w3.org/2000/svg](http://www.w3.org/2000/svg)" viewBox="0 0 420 260"> avec fond rect #FAF9F5, traits #143628 ou #2D6A4F stroke-width="2", labels de sommets/mesures bien espacés font-size="14" sans chevauchement).
@@ -273,7 +361,6 @@ export async function POST(request: Request) {
         : 'Pour les maths, sciences et graphiques utilise "mode": "SVG" ; pour l\'histoire, la géographie, la SVT ou l\'art utilise "mode": "PHOTO" (avec "searchQuery" précis en anglais) et un "svg" de secours.'
     }`;
 
-    // Mode dédié : générer uniquement le visuel d'une question existante
     if (generateVisualOnly) {
       const visualPrompt = `Tu es un illustrateur pédagogique expert en ${subject}.
 Crée un visuel pédagogique clair qui accompagne la question suivante :
@@ -324,15 +411,11 @@ Réponds UNIQUEMENT avec ce JSON :
     const visualRule =
       requestedVisuals > 0
         ? `RÈGLE VISUELLE OBLIGATOIRE :
-Sur les ${countToGenerate} question(s) générées, EXACTEMENT ${requestedVisuals} question(s) doivent s'appuyer directement sur une image ou une figure (ex: "Observe la figure ci-dessus...", "D'après ce graphique...", "Identifie ce monument...") et inclure un objet "visual" rempli. Les ${
+Sur les ${countToGenerate} question(s) générées, EXACTEMENT ${requestedVisuals} question(s) doivent s'appuyer directement sur une image ou une figure et inclure un objet "visual" rempli. Les ${
             countToGenerate - requestedVisuals
           } autre(s) question(s) doivent avoir "visual": null.
 ${visualTechnicalSpec}`
         : `N'inclus aucune image : mets "visual": null sur toutes les questions.`;
-
-    const anchoringRule = sourceContent.trim()
-      ? `RÈGLE D'ANCRAGE STRICTE : Génère les questions EXCLUSIVEMENT à partir du contenu de cours fourni ci-dessous. N'utilise aucune connaissance extérieure qui ne figure pas dans ce texte.\n\n--- DÉBUT DU COURS ---\n${sourceContent.trim()}\n--- FIN DU COURS ---`
-      : `Appuie-toi sur le programme officiel de la matière "${subject}" et les instructions du professeur.`;
 
     const avoidDuplicatesRule =
       singleRegenerate && existingQuestions.length > 0
@@ -345,7 +428,80 @@ ${visualTechnicalSpec}`
       .filter(Boolean)
       .join(" | ");
 
-    const prompt = `Tu es un expert en ingénierie pédagogique pour la plateforme Askit.
+    let prompt = "";
+
+    if (isReadingStudy) {
+      const enabledTypes =
+        Array.isArray(studyQuestionTypes) && studyQuestionTypes.length > 0
+          ? studyQuestionTypes
+          : [
+              "QCM_UNIQUE",
+              "VRAI_FAUX",
+              "SYNONYME_OPPOSE",
+              "IN_WHICH_PARAGRAPH",
+              "ORDRE_IDEES",
+              "RESUME_TEXTE",
+            ];
+
+      const hasTeacherText = Boolean(sourceContent.trim());
+      const textSectionInstruction = hasTeacherText
+        ? `TEXTE FOURNI PAR LE PROFESSEUR (utilise-le tel quel, ou numérote ses paragraphes Paragraph 1, Paragraph 2... s'ils ne le sont pas, et recopie-le dans "readingText") :\n--- DÉBUT DU TEXTE ---\n${sourceContent.trim()}\n--- FIN DU TEXTE ---`
+        : `ÉTAPE 1 — GÉNÉRATION DU TEXTE :
+Rédige d'abord un texte d'étude complet et captivant en ${effectiveLang} (niveau "${difficulty}") sur le thème : "${
+            textTopic.trim() ||
+            combinedInstructions ||
+            "Un thème culturel, scientifique ou de société actuel"
+          }".
+Longueur : ${paragraphGoal}.
+Numérote chaque paragraphe exactement sous la forme :
+Paragraph 1
+[Texte du paragraphe 1]
+
+Paragraph 2
+[Texte du paragraphe 2]
+Place ce texte complet dans le champ JSON "readingText".`;
+
+      prompt = `Tu es un professeur expert en ${subject} (${effectiveLang}) spécialisé dans la création d'épreuves d'ÉTUDE DE TEXTE (Reading Comprehension).
+
+${textSectionInstruction}
+
+ÉTAPE 2 — GÉNÉRATION DES QUESTIONS (${countToGenerate} questions au total, rédigées en ${effectiveLang}) :
+Base TOUTES les questions exclusivement sur le texte ci-dessus.
+Types de questions à inclure parmi ceux activés par le professeur : [${enabledTypes.join(", ")}].
+
+Règles strictes pour chaque type de question dans le JSON :
+1. "QCM_UNIQUE" : Question de compréhension avec 4 choix dans "options" et 1 seule bonne réponse dans "correctAnswers".
+2. "VRAI_FAUX" : Affirmation sur le texte (ex: "True or False: ..."). "options" DOIT être ["Vrai", "Faux"] et "correctAnswers" DOIT être ["Vrai"] ou ["Faux"].
+3. "SYNONYME_OPPOSE" : Demande un synonyme ou un contraire (antonyme) présent dans un paragraphe précis du texte (ex: "Find in Paragraph 2 a synonym for « ... »" ou "Find in Paragraph 3 the opposite of « ... »"). "options" est [], "correctAnswers" contient le mot exact tiré du texte (et éventuellement sa forme de base).
+4. "IN_WHICH_PARAGRAPH" : Demande dans quel paragraphe une idée précise est mentionnée (ex: "In which paragraph does the author explain that ...?"). "options" liste tous les paragraphes du texte (ex: ["Paragraph 1", "Paragraph 2", "Paragraph 3", "Paragraph 4"]) et "correctAnswers" contient le bon paragraphe (ex: ["Paragraph 2"]).
+5. "ORDRE_IDEES" : Demande de remettre dans l'ordre chronologique/logique du texte 4 idées clés (ex: "Put the following ideas from the text in the correct order (from first to last):"). IMPORTANT : mets dans "correctAnswers" les 4 idées DANS LE BON ORDRE DU TEXTE (du début à la fin), et mets dans "options" ces mêmes 4 idées DANS UN ORDRE MÉLANGÉ.
+6. "RESUME_TEXTE" : Demande un court résumé du texte en 2 à 3 phrases (ex: "Write a short summary (2-3 sentences) of the text in your own words."). "options" est [], "correctAnswers" contient un résumé modèle concis regroupant les mots-clés essentiels du texte.
+
+${avoidDuplicatesRule}
+${visualRule}
+
+Réponds UNIQUEMENT avec un objet JSON valide respectant exactement cette structure :
+{
+  "readingText": "Paragraph 1\\n...\\n\\nParagraph 2\\n...",
+  "questions": [
+    {
+      "id": "q_1",
+      "type": "QCM_UNIQUE",
+      "prompt": "Question...",
+      "options": ["Option A", "Option B", "Option C", "Option D"],
+      "correctAnswers": ["Option A"],
+      "explanation": "Justification tirée du texte.",
+      "points": 2,
+      "visual": null
+    }
+  ]
+}`;
+    } else {
+      const anchoringRule = sourceContent.trim()
+        ? `RÈGLE D'ANCRAGE STRICTE : Génère les questions EXCLUSIVEMENT à partir du contenu de cours fourni ci-dessous. N'utilise aucune connaissance extérieure qui ne figure pas dans ce texte.\n\n--- DÉBUT DU COURS ---\n${sourceContent.trim()}\n--- FIN DU COURS ---`
+        : `Appuie-toi sur le programme officiel de la matière "${subject}" et les instructions du professeur.`;
+
+      prompt = `Tu es un expert en ingénierie pédagogique pour la plateforme Askit.
 Génère exactement ${countToGenerate} question(s) d'entraînement en ${language}.
 
 Paramètres :
@@ -353,8 +509,8 @@ Paramètres :
 - Niveau de difficulté : ${difficulty}
 - Format demandé : ${exerciseType}
 - Instructions du professeur : ${
-      combinedInstructions || "Évaluer la compréhension des notions clés."
-    }
+        combinedInstructions || "Évaluer la compréhension des notions clés."
+      }
 
 ${anchoringRule}
 ${avoidDuplicatesRule}
@@ -384,6 +540,7 @@ Réponds UNIQUEMENT avec un objet JSON valide respectant exactement cette struct
     }
   ]
 }`;
+    }
 
     const errors: string[] = [];
 
@@ -398,6 +555,7 @@ Réponds UNIQUEMENT avec un objet JSON valide respectant exactement cette struct
       const cleanedJson = extractJsonObject(result.text);
       try {
         const parsed = JSON.parse(cleanedJson) as {
+          readingText?: string;
           questions?: Record<string, unknown>[];
         };
 
@@ -410,16 +568,31 @@ Réponds UNIQUEMENT avec un objet JSON valide respectant exactement cette struct
           parsed.questions.map(
             async (q: Record<string, unknown>, idx: number) => {
               const resolvedVisual = await resolveVisualField(q.visual);
+              const qType = String(q.type || "QCM_UNIQUE");
+              let options = Array.isArray(q.options)
+                ? q.options.map((o) => String(o))
+                : [];
+              const correctAnswers = Array.isArray(q.correctAnswers)
+                ? q.correctAnswers.map((c) => String(c))
+                : [];
+
+              if (qType === "ORDRE_IDEES" && correctAnswers.length > 1) {
+                const sameAsCorrect =
+                  options.length === correctAnswers.length &&
+                  options.every((val, i) => val === correctAnswers[i]);
+                if (options.length !== correctAnswers.length || sameAsCorrect) {
+                  options = shuffleDistinctFrom(correctAnswers);
+                }
+              }
+
               return {
                 id: `q_${Date.now()}_${idx}_${Math.random()
                   .toString(36)
                   .slice(2, 6)}`,
-                type: q.type || "QCM_UNIQUE",
+                type: qType,
                 prompt: q.prompt || "",
-                options: Array.isArray(q.options) ? q.options : [],
-                correctAnswers: Array.isArray(q.correctAnswers)
-                  ? q.correctAnswers
-                  : [],
+                options,
+                correctAnswers,
                 explanation: q.explanation || "",
                 points: Number(q.points) || 1,
                 ...(resolvedVisual.imageUrl
@@ -435,6 +608,10 @@ Réponds UNIQUEMENT avec un objet JSON valide respectant exactement cette struct
 
         return NextResponse.json({
           questions: normalizedQuestions,
+          readingText:
+            typeof parsed.readingText === "string" && parsed.readingText.trim()
+              ? parsed.readingText.trim()
+              : sourceContent.trim(),
           usedModel: candidate.label,
         });
       } catch {
