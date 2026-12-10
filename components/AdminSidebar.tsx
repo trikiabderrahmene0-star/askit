@@ -41,6 +41,7 @@ const brandFont = Space_Grotesk({
 const NAV_ITEMS = [
   { label: "Tableau de bord", href: "/admin", icon: LayoutDashboard },
   { label: "Entraînements", href: "/admin/entrainements", icon: GraduationCap },
+  { label: "Cours", href: "/admin/cours", icon: BookOpen },
   { label: "Sessions d'examen", href: "/admin/examens", icon: FileCheck2 },
   { label: "Mes documents", href: "/admin/documents", icon: FolderOpen },
   { label: "Classes & Élèves", href: "/admin/classes", icon: Users },
