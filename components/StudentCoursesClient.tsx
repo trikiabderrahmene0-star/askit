@@ -53,7 +53,7 @@ export default function StudentCoursesClient({
       if (selectedSubject !== "ALL" && ch.subject !== selectedSubject) {
         return false;
       }
-      if (statusFilter === "DONE" && !ch.is_completed) return false;
+      if (statusFilter === "DONE" && !ch.is_completed && !ch.points.some((p) => p.is_completed)) return false;
       if (statusFilter === "UPCOMING" && ch.is_completed) return false;
       return true;
     });
@@ -114,7 +114,7 @@ export default function StudentCoursesClient({
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#EFECE2]">
           {[
             { id: "ALL", label: "Tout afficher" },
-            { id: "DONE", label: "Chapitres terminés" },
+            { id: "DONE", label: "Cours & points faits" },
             { id: "UPCOMING", label: "En cours / À venir" },
           ].map((st) => (
             <button

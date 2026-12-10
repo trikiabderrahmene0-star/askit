@@ -6,11 +6,23 @@ import {
   CheckCircle2,
   Clock,
   ArrowRight,
+  CheckSquare,
 } from "lucide-react";
 import type { CourseChapter } from "@/lib/courses";
 
 interface StudentCoursesOverviewCardProps {
   chapters: CourseChapter[];
+}
+
+interface DoneItem {
+  key: string;
+  kind: "CHAPTER" | "POINT";
+  subject: string;
+  chapterNumber: number;
+  chapterTitle: string;
+  title: string;
+  details?: string;
+  sortDate: number;
 }
 
 export default function StudentCoursesOverviewCard({
@@ -21,7 +33,48 @@ export default function StudentCoursesOverviewCard({
     points: Array.isArray(c.points) ? c.points : [],
   }));
 
-  const doneChapters = normalized.filter((c) => c.is_completed);
+  // Construire la liste des éléments faits :
+  // 1) Les chapitres entièrement terminés
+  // 2) Les points de cours cochés comme faits dans les chapitres en cours
+  const doneItems: DoneItem[] = [];
+
+  for (const ch of normalized) {
+    if (ch.is_completed) {
+      doneItems.push({
+        key: `ch_${ch.id}`,
+        kind: "CHAPTER",
+        subject: ch.subject,
+        chapterNumber: ch.chapter_number,
+        chapterTitle: ch.title,
+        title: ch.title,
+        details:
+          ch.points.length > 0
+            ? `Chapitre complet (${ch.points.length} point${
+                ch.points.length > 1 ? "s" : ""
+              })`
+            : "Chapitre terminé",
+        sortDate: ch.completed_at ? Date.parse(ch.completed_at) || 0 : 0,
+      });
+    } else {
+      const completedPts = ch.points.filter((p) => p.is_completed);
+      for (const pt of completedPts) {
+        doneItems.push({
+          key: `pt_${ch.id}_${pt.id}`,
+          kind: "POINT",
+          subject: ch.subject,
+          chapterNumber: ch.chapter_number,
+          chapterTitle: ch.title,
+          title: pt.title,
+          details: pt.details || undefined,
+          sortDate: pt.completed_at ? Date.parse(pt.completed_at) || 0 : 0,
+        });
+      }
+    }
+  }
+
+  // Trier les plus récents en premier
+  doneItems.sort((a, b) => b.sortDate - a.sortDate);
+
   const upcomingChapters = normalized.filter((c) => !c.is_completed);
 
   return (
@@ -36,7 +89,7 @@ export default function StudentCoursesOverviewCard({
               Aperçu des cours — Faits & À venir
             </h2>
             <p className="text-xs text-[#5C7469]">
-              Suivez en un coup d&apos;œil ce qui a déjà été vu en classe et les prochains chapitres.
+              Retrouvez les chapitres et points déjà vus en classe ainsi que les prochains cours.
             </p>
           </div>
         </div>
@@ -56,40 +109,53 @@ export default function StudentCoursesOverviewCard({
         </p>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* COLONNE 1 : COURS DÉJÀ FAITS */}
+          {/* COLONNE 1 : COURS & POINTS FAITS */}
           <div className="p-4 rounded-2xl bg-[#E6F2EC]/45 border border-[#C6E0D3] space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#143628]">
                 <CheckCircle2 className="w-4 h-4 text-[#2D6A4F]" />
-                <span>Cours faits ({doneChapters.length})</span>
+                <span>Cours & points faits ({doneItems.length})</span>
               </span>
             </div>
 
-            {doneChapters.length === 0 ? (
+            {doneItems.length === 0 ? (
               <p className="text-xs text-[#5C7469] py-2">
-                Aucun chapitre terminé pour l&apos;instant.
+                Aucun chapitre ni point de cours terminé pour l&apos;instant.
               </p>
             ) : (
               <div className="space-y-2">
-                {doneChapters.slice(-4).reverse().map((ch) => (
+                {doneItems.slice(0, 6).map((item) => (
                   <div
-                    key={ch.id}
-                    className="p-3 rounded-xl bg-white border border-[#C6E0D3] flex items-center justify-between gap-2"
+                    key={item.key}
+                    className="p-3 rounded-xl bg-white border border-[#C6E0D3] flex items-start justify-between gap-2.5"
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#143628] text-white">
-                          {ch.subject}
+                          {item.subject}
                         </span>
                         <span className="text-[11px] font-semibold text-[#5C7469]">
-                          Chap. {ch.chapter_number}
+                          Chap. {item.chapterNumber}
+                          {item.kind === "POINT" ? ` • ${item.chapterTitle}` : ""}
                         </span>
                       </div>
-                      <p className="text-xs sm:text-sm font-bold text-[#143628] truncate mt-1">
-                        {ch.title}
+
+                      <p className="text-xs sm:text-sm font-bold text-[#143628] leading-snug">
+                        {item.title}
                       </p>
+
+                      {item.details && (
+                        <p className="text-[11px] text-[#4A6358] line-clamp-1">
+                          {item.details}
+                        </p>
+                      )}
                     </div>
-                    <CheckCircle2 className="w-4 h-4 text-[#2D6A4F] shrink-0" />
+
+                    {item.kind === "CHAPTER" ? (
+                      <CheckCircle2 className="w-4 h-4 text-[#2D6A4F] shrink-0 mt-0.5" />
+                    ) : (
+                      <CheckSquare className="w-4 h-4 text-[#2D6A4F] shrink-0 mt-0.5" />
+                    )}
                   </div>
                 ))}
               </div>
@@ -111,15 +177,17 @@ export default function StudentCoursesOverviewCard({
               </p>
             ) : (
               <div className="space-y-2">
-                {upcomingChapters.slice(0, 4).map((ch) => {
+                {upcomingChapters.slice(0, 5).map((ch) => {
                   const donePts = ch.points.filter((p) => p.is_completed).length;
+                  const nextPoint = ch.points.find((p) => !p.is_completed);
+
                   return (
                     <div
                       key={ch.id}
-                      className="p-3 rounded-xl bg-white border border-[#DFD8C8] flex items-center justify-between gap-2"
+                      className="p-3 rounded-xl bg-white border border-[#DFD8C8] flex items-start justify-between gap-2.5"
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-900">
                             {ch.subject}
                           </span>
@@ -128,15 +196,23 @@ export default function StudentCoursesOverviewCard({
                           </span>
                           {ch.points.length > 0 && (
                             <span className="text-[10px] font-bold text-[#2D6A4F]">
-                              • {donePts}/{ch.points.length} faits
+                              • {donePts}/{ch.points.length} fait{donePts > 1 ? "s" : ""}
                             </span>
                           )}
                         </div>
-                        <p className="text-xs sm:text-sm font-bold text-[#143628] truncate mt-1">
+
+                        <p className="text-xs sm:text-sm font-bold text-[#143628] truncate">
                           {ch.title}
                         </p>
+
+                        {nextPoint && (
+                          <p className="text-[11px] text-[#5C7469] truncate">
+                            Prochain point : {nextPoint.title}
+                          </p>
+                        )}
                       </div>
-                      <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+
+                      <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                     </div>
                   );
                 })}

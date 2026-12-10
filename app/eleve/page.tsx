@@ -192,9 +192,7 @@ export default async function StudentDashboardPage() {
 
   return (
     <div className="space-y-8 pb-12">
-      <StudentCoursesOverviewCard chapters={dashboardChapters || []} />
-
-      {/* En-tête de bienvenue */}
+{/* En-tête de bienvenue */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold text-[#143628]">
@@ -536,6 +534,8 @@ export default async function StudentDashboardPage() {
           </div>
         )}
       </section>
-    </div>
-  );
+    
+      <StudentCoursesOverviewCard chapters={dashboardChapters || []} />
+</div>
+);
 }
