@@ -20,6 +20,7 @@ export default async function AdminDashboardPage() {
     { data: studentsData },
     { data: classesData },
     { data: gradesData },
+    { data: copiesData },
     { data: assessmentsData },
     { data: chaptersData },
     { data: openedRows },
@@ -37,10 +38,13 @@ export default async function AdminDashboardPage() {
     supabase.from("classes").select("id, name"),
     supabase
       .from("grades")
+      .select("id, score, max_score, created_at, student_id, title"),
+    supabase
+      .from("submissions")
       .select("*")
       .order("created_at", { ascending: false })
-      .limit(200),
-    supabase.from("assessments").select("id, title, subject"),
+      .limit(150),
+    supabase.from("assessments").select("id, title, subject, type"),
     supabase
       .from("course_chapters")
       .select("*")
@@ -51,6 +55,7 @@ export default async function AdminDashboardPage() {
 
   const students = studentsData || [];
   const grades = (gradesData || []) as Record<string, unknown>[];
+  const copies = (copiesData || []) as Record<string, unknown>[];
   const assessments = (assessmentsData || []) as Record<string, unknown>[];
 
   const classMap = new Map<string, string>();
@@ -58,7 +63,10 @@ export default async function AdminDashboardPage() {
     classMap.set(String(cls.id), String(cls.name));
   }
 
-  const studentMap = new Map<string, { full_name: string; class_id?: string | null }>();
+  const studentMap = new Map<
+    string,
+    { full_name: string; class_id?: string | null }
+  >();
   for (const st of students) {
     studentMap.set(String(st.id), {
       full_name: st.full_name || "Élève",
@@ -66,19 +74,20 @@ export default async function AdminDashboardPage() {
     });
   }
 
-  const assessmentById = new Map<string, { id: string; title: string; subject: string }>();
-  const assessmentByTitle = new Map<string, { id: string; title: string; subject: string }>();
+  const assessmentById = new Map<
+    string,
+    { id: string; title: string; subject: string }
+  >();
   for (const a of assessments) {
     const info = {
       id: String(a.id),
       title: String(a.title || "Examen"),
-      subject: String(a.subject || "Évaluation"),
+      subject: String(a.subject || "Matière"),
     };
     assessmentById.set(info.id, info);
-    assessmentByTitle.set(info.title.trim().toLowerCase(), info);
   }
 
-  // 1. Calcul de la moyenne sur 20 par élève à partir de la table grades
+  // 1. Moyenne sur 20 par élève (depuis grades)
   const scoresByStudent = new Map<string, number[]>();
   for (const g of grades) {
     const sId = String(g.student_id || "");
@@ -118,31 +127,39 @@ export default async function AdminDashboardPage() {
     return b.average20 - a.average20;
   });
 
-  // 2. Examens rendus récemment (sur les 21 derniers jours) non encore ouverts
+  // 2. Copies rendues récemment (UNIQUEMENT depuis la table des copies, jamais depuis grades)
   const cutoffMs = Date.now() - 21 * 24 * 60 * 60 * 1000;
   const recentSubmissions: RecentUnreadSubmission[] = [];
 
-  for (const g of grades) {
-    const rawDate = String(g.created_at || "");
+  for (const sub of copies) {
+    // Exclure les brouillons / sessions non terminées
+    const status = String(sub.status || "").toUpperCase();
+    if (
+      status === "IN_PROGRESS" ||
+      status === "DRAFT" ||
+      status === "STARTED" ||
+      status === "PENDING"
+    ) {
+      continue;
+    }
+    if (sub.is_submitted === false) continue;
+
+    const rawDate = String(
+      sub.submitted_at || sub.completed_at || sub.created_at || ""
+    );
     const ts = Date.parse(rawDate);
     if (!Number.isNaN(ts) && ts < cutoffMs) continue;
 
-    const sId = String(g.student_id || "");
+    const sId = String(sub.student_id || sub.user_id || sub.eleve_id || "");
+    const aId = String(sub.assessment_id || sub.exam_id || sub.examen_id || "");
     const st = studentMap.get(sId);
-    const rawTitle = String(g.title || "Examen / Entraînement");
-    const explicitAssessmentId = g.assessment_id ? String(g.assessment_id) : "";
-    const matchedExam =
-      (explicitAssessmentId ? assessmentById.get(explicitAssessmentId) : undefined) ||
-      assessmentByTitle.get(rawTitle.trim().toLowerCase());
+    const examInfo = assessmentById.get(aId);
 
     recentSubmissions.push({
-      id: String(g.id),
-      assessmentId: matchedExam?.id || explicitAssessmentId || "",
-      assessmentTitle: rawTitle,
-      subject:
-        (typeof g.subject === "string" && g.subject.trim()) ||
-        matchedExam?.subject ||
-        "Examen",
+      id: String(sub.id),
+      assessmentId: aId,
+      assessmentTitle: examInfo?.title || "Examen / Entraînement",
+      subject: examInfo?.subject || "Matière",
       studentName: st?.full_name || "Élève",
       submittedAt: rawDate || new Date().toISOString(),
     });
