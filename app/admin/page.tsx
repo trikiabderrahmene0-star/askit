@@ -41,10 +41,10 @@ export default async function AdminDashboardPage() {
       .select("id, score, max_score, created_at, student_id, title"),
     supabase
       .from("submissions")
-      .select("*")
-      .order("created_at", { ascending: false })
+      .select("id, student_id, assessment_id, score, max_score, submitted_at")
+      .order("submitted_at", { ascending: false })
       .limit(150),
-    supabase.from("assessments").select("id, title, subject, type"),
+    supabase.from("assessments").select("*"),
     supabase
       .from("course_chapters")
       .select("*")
