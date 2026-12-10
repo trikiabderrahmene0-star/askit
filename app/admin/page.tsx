@@ -1,147 +1,226 @@
 import { redirect } from "next/navigation";
 import { getSession } from "@/lib/auth";
 import { supabase } from "@/lib/supabase";
-import AdminDashboardClient from "@/components/AdminDashboardClient";
+import AdminDashboardClient, {
+  type StudentAverageRow,
+  type SubjectCourseOverview,
+  type RecentUnreadSubmission,
+} from "@/components/AdminDashboardClient";
+import type { CoursePoint } from "@/lib/courses";
+
+export const dynamic = "force-dynamic";
+
+function computeScoreOn20(row: Record<string, unknown>): number | null {
+  const rawScore =
+    typeof row.score === "number"
+      ? row.score
+      : typeof row.grade === "number"
+      ? row.grade
+      : typeof row.note === "number"
+      ? row.note
+      : null;
+
+  if (rawScore === null || Number.isNaN(rawScore)) return null;
+
+  const maxPts =
+    typeof row.max_score === "number" && row.max_score > 0
+      ? row.max_score
+      : typeof row.total_points === "number" && row.total_points > 0
+      ? row.total_points
+      : typeof row.max_points === "number" && row.max_points > 0
+      ? row.max_points
+      : 20;
+
+  return Math.round(((rawScore / maxPts) * 20) * 10) / 10;
+}
+
 export default async function AdminDashboardPage() {
   const session = await getSession();
-  if (!session || session.role === "ELEVE") {
-    redirect("/login");
-  }
+  if (!session) redirect("/login");
+  if (session.role === "ELEVE") redirect("/eleve");
 
-  // Récupération parallèle depuis Supabase
   const [
-    { data: classesData },
-    { data: studentsData },
-    { data: gradesData },
-    { data: messagesData },
+    { data: adminUser },
+    { data: students },
+    { data: classes },
+    { data: assessments },
+    { data: submissions },
+    { data: chapters },
+    { data: openedRows },
   ] = await Promise.all([
+    supabase.from("users").select("name").eq("id", session.userId).single(),
+    supabase
+      .from("users")
+      .select("id, name, class_id")
+      .eq("role", "ELEVE")
+      .order("name", { ascending: true }),
     supabase.from("classes").select("id, name"),
-    supabase.from("users").select("id, full_name, class_id").eq("role", "ELEVE"),
+    supabase.from("assessments").select("id, title, subject, created_at"),
     supabase
-      .from("grades")
-      .select("id, score, max_score, created_at, student_id, title")
+      .from("submissions")
+      .select("*")
       .order("created_at", { ascending: false })
-      .limit(50),
+      .limit(150),
     supabase
-      .from("messages")
-      .select("id, content, created_at, sender_id, is_read")
-      .eq("receiver_id", session.userId)
-      .eq("is_read", false)
-      .order("created_at", { ascending: false })
-      .limit(5),
+      .from("course_chapters")
+      .select("*")
+      .order("subject", { ascending: true })
+      .order("chapter_number", { ascending: true }),
+    supabase.from("admin_opened_submissions").select("submission_id"),
   ]);
 
-  const classes = classesData || [];
-  const students = studentsData || [];
-  const grades = gradesData || [];
-  const unreadRaw = messagesData || [];
+  const classMap = new Map<string, string>();
+  for (const cl of classes || []) {
+    classMap.set(String(cl.id), String(cl.name));
+  }
 
-  // Calcul des KPIs réels
-  const normalizedGrades = grades.map((g) =>
-    g.max_score > 0 ? (Number(g.score) / Number(g.max_score)) * 20 : 0
+  const assessmentMap = new Map<
+    string,
+    { id: string; title: string; subject: string }
+  >();
+  for (const a of assessments || []) {
+    assessmentMap.set(String(a.id), {
+      id: String(a.id),
+      title: String(a.title || "Évaluation"),
+      subject: String(a.subject || "Matière"),
+    });
+  }
+
+  const studentNameMap = new Map<string, string>();
+  for (const st of students || []) {
+    studentNameMap.set(String(st.id), String(st.name || "Élève"));
+  }
+
+  // 1. Calcul de la moyenne par élève
+  const scoresByStudent = new Map<string, number[]>();
+  for (const sub of submissions || []) {
+    const sId = String(sub.student_id || sub.user_id || "");
+    if (!sId) continue;
+    const score20 = computeScoreOn20(sub as Record<string, unknown>);
+    if (score20 !== null) {
+      if (!scoresByStudent.has(sId)) scoresByStudent.set(sId, []);
+      scoresByStudent.get(sId)!.push(score20);
+    }
+  }
+
+  const studentAverages: StudentAverageRow[] = (students || []).map((st) => {
+    const list = scoresByStudent.get(String(st.id)) || [];
+    const avg =
+      list.length > 0
+        ? Math.round((list.reduce((acc, v) => acc + v, 0) / list.length) * 10) /
+          10
+        : null;
+    return {
+      id: String(st.id),
+      name: String(st.name || "Élève"),
+      className: st.class_id ? classMap.get(String(st.class_id)) : undefined,
+      average20: avg,
+      gradedCount: list.length,
+    };
+  });
+
+  // Trier : élèves avec moyenne d'abord (du plus haut au plus bas), puis non notés
+  studentAverages.sort((a, b) => {
+    if (a.average20 === null && b.average20 === null)
+      return a.name.localeCompare(b.name, "fr");
+    if (a.average20 === null) return 1;
+    if (b.average20 === null) return -1;
+    return b.average20 - a.average20;
+  });
+
+  // 2. Examens rendus récemment (sur les 21 derniers jours)
+  const cutoffMs = Date.now() - 21 * 24 * 60 * 60 * 1000;
+  const recentSubmissions: RecentUnreadSubmission[] = [];
+
+  for (const sub of submissions || []) {
+    const rawDate = String(
+      sub.submitted_at || sub.completed_at || sub.created_at || ""
+    );
+    const ts = Date.parse(rawDate);
+    if (!Number.isNaN(ts) && ts < cutoffMs) continue;
+
+    // Ignorer les brouillons non rendus si un statut existe
+    const status = String(sub.status || "").toUpperCase();
+    if (status === "IN_PROGRESS" || status === "DRAFT") continue;
+
+    const aId = String(sub.assessment_id || sub.exam_id || "");
+    const sId = String(sub.student_id || sub.user_id || "");
+    const examInfo = assessmentMap.get(aId);
+
+    recentSubmissions.push({
+      id: String(sub.id),
+      assessmentId: aId,
+      assessmentTitle: examInfo?.title || "Examen / Entraînement",
+      subject: examInfo?.subject || "Matière",
+      studentName: studentNameMap.get(sId) || String(sub.student_name || "Élève"),
+      submittedAt: rawDate || new Date().toISOString(),
+    });
+  }
+
+  // 3. Aperçu des cours par matière (concentré sur À venir + résumé Déjà faits)
+  const subjectGroups = new Map<string, SubjectCourseOverview>();
+  let upcomingCoursesCount = 0;
+
+  for (const ch of chapters || []) {
+    const subj = String(ch.subject || "Autre");
+    if (!subjectGroups.has(subj)) {
+      subjectGroups.set(subj, {
+        subject: subj,
+        doneChaptersCount: 0,
+        totalChaptersCount: 0,
+        donePointsCount: 0,
+        totalPointsCount: 0,
+        upcomingChapters: [],
+        recentDoneChapters: [],
+      });
+    }
+
+    const entry = subjectGroups.get(subj)!;
+    entry.totalChaptersCount += 1;
+
+    const pts: CoursePoint[] = Array.isArray(ch.points) ? ch.points : [];
+    entry.totalPointsCount += pts.length;
+    entry.donePointsCount += pts.filter((p) => p.is_completed).length;
+
+    if (ch.is_completed) {
+      entry.doneChaptersCount += 1;
+      entry.recentDoneChapters.push({
+        id: String(ch.id),
+        chapter_number: Number(ch.chapter_number) || 1,
+        title: String(ch.title || ""),
+      });
+    } else {
+      upcomingCoursesCount += 1;
+      const upcomingPts = pts
+        .filter((p) => !p.is_completed)
+        .map((p) => p.title);
+      entry.upcomingChapters.push({
+        id: String(ch.id),
+        chapter_number: Number(ch.chapter_number) || 1,
+        title: String(ch.title || ""),
+        upcomingPoints: upcomingPts,
+      });
+    }
+  }
+
+  const coursesBySubject = Array.from(subjectGroups.values()).sort((a, b) =>
+    a.subject.localeCompare(b.subject, "fr")
   );
 
-  const globalAverage =
-    normalizedGrades.length > 0
-      ? normalizedGrades.reduce((a, b) => a + b, 0) / normalizedGrades.length
-      : 0;
-
-  const successCount = normalizedGrades.filter((n) => n >= 10).length;
-  const successRate =
-    normalizedGrades.length > 0
-      ? Math.round((successCount / normalizedGrades.length) * 100)
-      : 0;
-
-  // Moyennes par classe
-  const classAverages = classes.map((cls) => {
-    const classStudents = students.filter((s) => s.class_id === cls.id);
-    const studentIds = new Set(classStudents.map((s) => s.id));
-    const classGrades = grades.filter((g) => studentIds.has(g.student_id));
-    const avg =
-      classGrades.length > 0
-        ? classGrades.reduce(
-            (acc, g) =>
-              acc + (g.max_score > 0 ? (Number(g.score) / Number(g.max_score)) * 20 : 0),
-            0
-          ) / classGrades.length
-        : 0;
-
-    return {
-      name: cls.name,
-      average: avg,
-      studentsCount: classStudents.length,
-    };
-  });
-
-  // Tendance mensuelle (6 derniers mois)
-  const monthNames = ["Jan", "Fév", "Mar", "Avr", "Mai", "Juin", "Juil", "Août", "Sep", "Oct", "Nov", "Déc"];
-  const now = new Date();
-  const monthlyTrend = Array.from({ length: 6 }, (_, i) => {
-    const d = new Date(now.getFullYear(), now.getMonth() - (5 - i), 1);
-    const mGrades = grades.filter((g) => {
-      const gd = new Date(g.created_at);
-      return gd.getMonth() === d.getMonth() && gd.getFullYear() === d.getFullYear();
-    });
-    const avg =
-      mGrades.length > 0
-        ? mGrades.reduce(
-            (acc, g) =>
-              acc + (g.max_score > 0 ? (Number(g.score) / Number(g.max_score)) * 20 : 0),
-            0
-          ) / mGrades.length
-        : 0;
-    return { month: monthNames[d.getMonth()], average: avg };
-  });
-
-  // Activité récente
-  const studentMap = new Map(students.map((s) => [s.id, s]));
-  const classMap = new Map(classes.map((c) => [c.id, c.name]));
-
-  const recentSubmissions = grades.slice(0, 6).map((g) => {
-    const st = studentMap.get(g.student_id);
-    return {
-      id: g.id,
-      studentName: st?.full_name || "Élève",
-      className: st?.class_id ? classMap.get(st.class_id) || "—" : "—",
-      examTitle: g.title || "Évaluation",
-      score: Number(g.score),
-      maxScore: Number(g.max_score),
-      submittedAt: new Date(g.created_at).toLocaleDateString("fr-FR", {
-        day: "2-digit",
-        month: "short",
-      }),
-    };
-  });
-
-  // Messages non lus
-  const unreadMessages = unreadRaw.map((m) => {
-    const st = studentMap.get(m.sender_id);
-    return {
-      id: m.id,
-      senderName: st?.full_name || "Utilisateur",
-      className: st?.class_id ? classMap.get(st.class_id) || "—" : "—",
-      preview: m.content,
-      createdAt: new Date(m.created_at).toLocaleDateString("fr-FR", {
-        day: "2-digit",
-        month: "short",
-      }),
-    };
-  });
+  const dbOpenedIds = (openedRows || []).map((r) =>
+    String(r.submission_id)
+  );
 
   return (
     <AdminDashboardClient
-      fullName={session.fullName}
-      kpis={{
-        successRate,
-        globalAverage,
-        recentExamsCount: grades.length,
-        totalStudents: students.length,
-        totalClasses: classes.length,
-      }}
-      classAverages={classAverages}
-      monthlyTrend={monthlyTrend}
+      adminName={adminUser?.name || "Professeur"}
+      studentsCount={(students || []).length}
+      examsCount={(assessments || []).length}
+      upcomingCoursesCount={upcomingCoursesCount}
+      studentAverages={studentAverages}
+      coursesBySubject={coursesBySubject}
       recentSubmissions={recentSubmissions}
-      unreadMessages={unreadMessages}
+      dbOpenedIds={dbOpenedIds}
     />
   );
 }

@@ -1,3 +1,4 @@
+import StudentCoursesOverviewCard from "@/components/StudentCoursesOverviewCard";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import {
@@ -183,8 +184,16 @@ export default async function StudentDashboardPage() {
   const unreadMessages = unreadMessagesData || [];
   const latestUnread = unreadMessages[0] || null;
 
+  const { data: dashboardChapters } = await supabase
+    .from("course_chapters")
+    .select("*")
+    .order("subject", { ascending: true })
+    .order("chapter_number", { ascending: true });
+
   return (
     <div className="space-y-8 pb-12">
+      <StudentCoursesOverviewCard chapters={dashboardChapters || []} />
+
       {/* En-tête de bienvenue */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
