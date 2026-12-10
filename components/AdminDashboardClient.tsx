@@ -154,7 +154,7 @@ export default function AdminDashboardClient({
 
   async function handleOpenSubmission(sub: RecentUnreadSubmission) {
     await markSubmissionsAsOpened([sub.id]);
-    router.push(`/admin/examens/${sub.assessmentId}/copies`);
+    router.push(sub.assessmentId ? `/admin/examens/${sub.assessmentId}/copies` : "/admin/examens");
   }
 
   const displayedSubjects = useMemo(() => {
@@ -331,6 +331,89 @@ export default function AdminDashboardClient({
                 </button>
               </div>
             ))}
+          </div>
+        )}
+      </div>
+
+      {/* ================================================================= */}
+      {/* BLOC 3 : MOYENNE PAR ÉLÈVE (REMPLACE MOYENNE PAR CLASSE & ÉVOLUTION)*/}
+      {/* ================================================================= */}
+      <div className="bg-white rounded-3xl border border-[#E5DFD0] p-5 sm:p-6 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFECE2] pb-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-[#E6F2EC] text-[#143628] flex items-center justify-center">
+              <GraduationCap className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base sm:text-lg font-bold text-[#143628]">
+                Moyenne par élève
+              </h2>
+              <p className="text-xs text-[#5C7469]">
+                Suivi individuel de la moyenne générale (sur 20) de chaque élève.
+              </p>
+            </div>
+          </div>
+
+          <Link
+            href="/admin/eleves"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FAF9F5] hover:bg-[#EFECE2] border border-[#DFD8C8] text-xs font-bold text-[#143628] transition"
+          >
+            <span>Voir tous les élèves</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        </div>
+
+        {studentAverages.length === 0 ? (
+          <p className="text-xs text-[#5C7469] p-6 text-center bg-[#FAF9F5] rounded-2xl border border-dashed border-[#DFD8C8]">
+            Aucun élève enregistré pour le moment.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {studentAverages.map((st) => {
+              const avg = st.average20;
+              const pct = avg !== null ? Math.min(100, Math.round((avg / 20) * 100)) : 0;
+              const badgeColor =
+                avg === null
+                  ? "bg-[#EFECE2] text-[#5C7469]"
+                  : avg >= 14
+                  ? "bg-[#E6F2EC] text-[#143628]"
+                  : avg >= 10
+                  ? "bg-amber-100 text-amber-900"
+                  : "bg-red-100 text-red-800";
+
+              return (
+                <div
+                  key={st.id}
+                  className="p-4 rounded-2xl bg-[#FAF9F5] border border-[#E5DFD0] space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#143628] truncate">
+                        {st.name}
+                      </p>
+                      <p className="text-[11px] text-[#5C7469]">
+                        {st.className ? `${st.className} • ` : ""}
+                        {st.gradedCount} devoir{st.gradedCount > 1 ? "s" : ""} noté
+                        {st.gradedCount > 1 ? "s" : ""}
+                      </p>
+                    </div>
+
+                    <span
+                      className={`px-3 py-1 rounded-xl text-xs sm:text-sm font-extrabold shrink-0 ${badgeColor}`}
+                    >
+                      {avg !== null ? `${avg.toFixed(1)} / 20` : "Pas encore noté"}
+                    </span>
+                  </div>
+
+                  <div className="w-full h-2 rounded-full bg-[#E5DFD0] overflow-hidden">
+                    <div
+                      className="h-full bg-[#143628] transition-all duration-300"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -516,89 +599,6 @@ export default function AdminDashboardClient({
                       ))}
                     </div>
                   )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* ================================================================= */}
-      {/* BLOC 3 : MOYENNE PAR ÉLÈVE (REMPLACE MOYENNE PAR CLASSE & ÉVOLUTION)*/}
-      {/* ================================================================= */}
-      <div className="bg-white rounded-3xl border border-[#E5DFD0] p-5 sm:p-6 shadow-xs space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFECE2] pb-3.5">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-[#E6F2EC] text-[#143628] flex items-center justify-center">
-              <GraduationCap className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-base sm:text-lg font-bold text-[#143628]">
-                Moyenne par élève
-              </h2>
-              <p className="text-xs text-[#5C7469]">
-                Suivi individuel de la moyenne générale (sur 20) de chaque élève.
-              </p>
-            </div>
-          </div>
-
-          <Link
-            href="/admin/eleves"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FAF9F5] hover:bg-[#EFECE2] border border-[#DFD8C8] text-xs font-bold text-[#143628] transition"
-          >
-            <span>Voir tous les élèves</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </Link>
-        </div>
-
-        {studentAverages.length === 0 ? (
-          <p className="text-xs text-[#5C7469] p-6 text-center bg-[#FAF9F5] rounded-2xl border border-dashed border-[#DFD8C8]">
-            Aucun élève enregistré pour le moment.
-          </p>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {studentAverages.map((st) => {
-              const avg = st.average20;
-              const pct = avg !== null ? Math.min(100, Math.round((avg / 20) * 100)) : 0;
-              const badgeColor =
-                avg === null
-                  ? "bg-[#EFECE2] text-[#5C7469]"
-                  : avg >= 14
-                  ? "bg-[#E6F2EC] text-[#143628]"
-                  : avg >= 10
-                  ? "bg-amber-100 text-amber-900"
-                  : "bg-red-100 text-red-800";
-
-              return (
-                <div
-                  key={st.id}
-                  className="p-4 rounded-2xl bg-[#FAF9F5] border border-[#E5DFD0] space-y-2.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold text-[#143628] truncate">
-                        {st.name}
-                      </p>
-                      <p className="text-[11px] text-[#5C7469]">
-                        {st.className ? `${st.className} • ` : ""}
-                        {st.gradedCount} devoir{st.gradedCount > 1 ? "s" : ""} noté
-                        {st.gradedCount > 1 ? "s" : ""}
-                      </p>
-                    </div>
-
-                    <span
-                      className={`px-3 py-1 rounded-xl text-xs sm:text-sm font-extrabold shrink-0 ${badgeColor}`}
-                    >
-                      {avg !== null ? `${avg.toFixed(1)} / 20` : "Pas encore noté"}
-                    </span>
-                  </div>
-
-                  <div className="w-full h-2 rounded-full bg-[#E5DFD0] overflow-hidden">
-                    <div
-                      className="h-full bg-[#143628] transition-all duration-300"
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
                 </div>
               );
             })}

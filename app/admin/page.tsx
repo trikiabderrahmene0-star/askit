@@ -10,57 +10,37 @@ import type { CoursePoint } from "@/lib/courses";
 
 export const dynamic = "force-dynamic";
 
-function computeScoreOn20(row: Record<string, unknown>): number | null {
-  const rawScore =
-    typeof row.score === "number"
-      ? row.score
-      : typeof row.grade === "number"
-      ? row.grade
-      : typeof row.note === "number"
-      ? row.note
-      : null;
-
-  if (rawScore === null || Number.isNaN(rawScore)) return null;
-
-  const maxPts =
-    typeof row.max_score === "number" && row.max_score > 0
-      ? row.max_score
-      : typeof row.total_points === "number" && row.total_points > 0
-      ? row.total_points
-      : typeof row.max_points === "number" && row.max_points > 0
-      ? row.max_points
-      : 20;
-
-  return Math.round(((rawScore / maxPts) * 20) * 10) / 10;
-}
-
 export default async function AdminDashboardPage() {
   const session = await getSession();
   if (!session) redirect("/login");
   if (session.role === "ELEVE") redirect("/eleve");
 
   const [
-    { data: adminUser },
-    { data: students },
-    { data: classes },
-    { data: assessments },
-    { data: submissions },
-    { data: chapters },
+    { data: adminRow },
+    { data: studentsData },
+    { data: classesData },
+    { data: gradesData },
+    { data: assessmentsData },
+    { data: chaptersData },
     { data: openedRows },
   ] = await Promise.all([
-    supabase.from("users").select("name").eq("id", session.userId).single(),
     supabase
       .from("users")
-      .select("id, name, class_id")
-      .eq("role", "ELEVE")
-      .order("name", { ascending: true }),
-    supabase.from("classes").select("id, name"),
-    supabase.from("assessments").select("id, title, subject, created_at"),
+      .select("id, full_name")
+      .eq("id", session.userId)
+      .single(),
     supabase
-      .from("submissions")
+      .from("users")
+      .select("id, full_name, class_id")
+      .eq("role", "ELEVE")
+      .order("full_name", { ascending: true }),
+    supabase.from("classes").select("id, name"),
+    supabase
+      .from("grades")
       .select("*")
       .order("created_at", { ascending: false })
-      .limit(150),
+      .limit(200),
+    supabase.from("assessments").select("id, title, subject"),
     supabase
       .from("course_chapters")
       .select("*")
@@ -69,57 +49,67 @@ export default async function AdminDashboardPage() {
     supabase.from("admin_opened_submissions").select("submission_id"),
   ]);
 
+  const students = studentsData || [];
+  const grades = (gradesData || []) as Record<string, unknown>[];
+  const assessments = (assessmentsData || []) as Record<string, unknown>[];
+
   const classMap = new Map<string, string>();
-  for (const cl of classes || []) {
-    classMap.set(String(cl.id), String(cl.name));
+  for (const cls of classesData || []) {
+    classMap.set(String(cls.id), String(cls.name));
   }
 
-  const assessmentMap = new Map<
-    string,
-    { id: string; title: string; subject: string }
-  >();
-  for (const a of assessments || []) {
-    assessmentMap.set(String(a.id), {
-      id: String(a.id),
-      title: String(a.title || "Évaluation"),
-      subject: String(a.subject || "Matière"),
+  const studentMap = new Map<string, { full_name: string; class_id?: string | null }>();
+  for (const st of students) {
+    studentMap.set(String(st.id), {
+      full_name: st.full_name || "Élève",
+      class_id: st.class_id,
     });
   }
 
-  const studentNameMap = new Map<string, string>();
-  for (const st of students || []) {
-    studentNameMap.set(String(st.id), String(st.name || "Élève"));
+  const assessmentById = new Map<string, { id: string; title: string; subject: string }>();
+  const assessmentByTitle = new Map<string, { id: string; title: string; subject: string }>();
+  for (const a of assessments) {
+    const info = {
+      id: String(a.id),
+      title: String(a.title || "Examen"),
+      subject: String(a.subject || "Évaluation"),
+    };
+    assessmentById.set(info.id, info);
+    assessmentByTitle.set(info.title.trim().toLowerCase(), info);
   }
 
-  // 1. Calcul de la moyenne par élève
+  // 1. Calcul de la moyenne sur 20 par élève à partir de la table grades
   const scoresByStudent = new Map<string, number[]>();
-  for (const sub of submissions || []) {
-    const sId = String(sub.student_id || sub.user_id || "");
-    if (!sId) continue;
-    const score20 = computeScoreOn20(sub as Record<string, unknown>);
-    if (score20 !== null) {
-      if (!scoresByStudent.has(sId)) scoresByStudent.set(sId, []);
-      scoresByStudent.get(sId)!.push(score20);
+  for (const g of grades) {
+    const sId = String(g.student_id || "");
+    const score = Number(g.score);
+    const maxScore = Number(g.max_score);
+    if (!sId || Number.isNaN(score) || Number.isNaN(maxScore) || maxScore <= 0) {
+      continue;
     }
+    const note20 = (score / maxScore) * 20;
+    if (!scoresByStudent.has(sId)) scoresByStudent.set(sId, []);
+    scoresByStudent.get(sId)!.push(note20);
   }
 
-  const studentAverages: StudentAverageRow[] = (students || []).map((st) => {
-    const list = scoresByStudent.get(String(st.id)) || [];
+  const studentAverages: StudentAverageRow[] = students.map((st) => {
+    const sId = String(st.id);
+    const notes = scoresByStudent.get(sId) || [];
     const avg =
-      list.length > 0
-        ? Math.round((list.reduce((acc, v) => acc + v, 0) / list.length) * 10) /
+      notes.length > 0
+        ? Math.round((notes.reduce((acc, v) => acc + v, 0) / notes.length) * 10) /
           10
         : null;
+
     return {
-      id: String(st.id),
-      name: String(st.name || "Élève"),
+      id: sId,
+      name: st.full_name || "Élève",
       className: st.class_id ? classMap.get(String(st.class_id)) : undefined,
       average20: avg,
-      gradedCount: list.length,
+      gradedCount: notes.length,
     };
   });
 
-  // Trier : élèves avec moyenne d'abord (du plus haut au plus bas), puis non notés
   studentAverages.sort((a, b) => {
     if (a.average20 === null && b.average20 === null)
       return a.name.localeCompare(b.name, "fr");
@@ -128,31 +118,32 @@ export default async function AdminDashboardPage() {
     return b.average20 - a.average20;
   });
 
-  // 2. Examens rendus récemment (sur les 21 derniers jours)
+  // 2. Examens rendus récemment (sur les 21 derniers jours) non encore ouverts
   const cutoffMs = Date.now() - 21 * 24 * 60 * 60 * 1000;
   const recentSubmissions: RecentUnreadSubmission[] = [];
 
-  for (const sub of submissions || []) {
-    const rawDate = String(
-      sub.submitted_at || sub.completed_at || sub.created_at || ""
-    );
+  for (const g of grades) {
+    const rawDate = String(g.created_at || "");
     const ts = Date.parse(rawDate);
     if (!Number.isNaN(ts) && ts < cutoffMs) continue;
 
-    // Ignorer les brouillons non rendus si un statut existe
-    const status = String(sub.status || "").toUpperCase();
-    if (status === "IN_PROGRESS" || status === "DRAFT") continue;
-
-    const aId = String(sub.assessment_id || sub.exam_id || "");
-    const sId = String(sub.student_id || sub.user_id || "");
-    const examInfo = assessmentMap.get(aId);
+    const sId = String(g.student_id || "");
+    const st = studentMap.get(sId);
+    const rawTitle = String(g.title || "Examen / Entraînement");
+    const explicitAssessmentId = g.assessment_id ? String(g.assessment_id) : "";
+    const matchedExam =
+      (explicitAssessmentId ? assessmentById.get(explicitAssessmentId) : undefined) ||
+      assessmentByTitle.get(rawTitle.trim().toLowerCase());
 
     recentSubmissions.push({
-      id: String(sub.id),
-      assessmentId: aId,
-      assessmentTitle: examInfo?.title || "Examen / Entraînement",
-      subject: examInfo?.subject || "Matière",
-      studentName: studentNameMap.get(sId) || String(sub.student_name || "Élève"),
+      id: String(g.id),
+      assessmentId: matchedExam?.id || explicitAssessmentId || "",
+      assessmentTitle: rawTitle,
+      subject:
+        (typeof g.subject === "string" && g.subject.trim()) ||
+        matchedExam?.subject ||
+        "Examen",
+      studentName: st?.full_name || "Élève",
       submittedAt: rawDate || new Date().toISOString(),
     });
   }
@@ -161,7 +152,7 @@ export default async function AdminDashboardPage() {
   const subjectGroups = new Map<string, SubjectCourseOverview>();
   let upcomingCoursesCount = 0;
 
-  for (const ch of chapters || []) {
+  for (const ch of (chaptersData || []) as Record<string, unknown>[]) {
     const subj = String(ch.subject || "Autre");
     if (!subjectGroups.has(subj)) {
       subjectGroups.set(subj, {
@@ -213,9 +204,9 @@ export default async function AdminDashboardPage() {
 
   return (
     <AdminDashboardClient
-      adminName={adminUser?.name || "Professeur"}
-      studentsCount={(students || []).length}
-      examsCount={(assessments || []).length}
+      adminName={adminRow?.full_name || "Professeur"}
+      studentsCount={students.length}
+      examsCount={assessments.length}
       upcomingCoursesCount={upcomingCoursesCount}
       studentAverages={studentAverages}
       coursesBySubject={coursesBySubject}
