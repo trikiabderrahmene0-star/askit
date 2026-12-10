@@ -6,7 +6,7 @@ import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { Space_Grotesk } from "next/font/google";
 import { motion, AnimatePresence } from "framer-motion";
-import {
+import { BookOpen,
   LayoutDashboard,
   GraduationCap,
   FileCheck2,

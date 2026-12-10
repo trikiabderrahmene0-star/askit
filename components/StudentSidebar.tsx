@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import {
+import { BookOpen,
   BookOpenCheck,
   LayoutDashboard,
   ShieldCheck,
@@ -61,6 +61,7 @@ export default function StudentSidebar({
       label: "Mes notes",
       icon: Award,
     },
+  { href: "/eleve/cours", label: "Cours", icon: BookOpen },
     {
       href: "/eleve/messages",
       label: "Contacter mon prof",
