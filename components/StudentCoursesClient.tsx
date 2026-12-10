@@ -13,6 +13,7 @@ import {
   Download,
   ExternalLink,
   X,
+  ListChecks,
 } from "lucide-react";
 import type { CourseChapter } from "@/lib/courses";
 
@@ -31,14 +32,24 @@ export default function StudentCoursesClient({
     null
   );
 
+  const normalizedChapters = useMemo(
+    () =>
+      initialChapters.map((c) => ({
+        ...c,
+        points: Array.isArray(c.points) ? c.points : [],
+        resources: Array.isArray(c.resources) ? c.resources : [],
+      })),
+    [initialChapters]
+  );
+
   const subjects = useMemo(() => {
     return Array.from(
-      new Set(initialChapters.map((c) => c.subject).filter(Boolean))
+      new Set(normalizedChapters.map((c) => c.subject).filter(Boolean))
     ).sort((a, b) => a.localeCompare(b, "fr"));
-  }, [initialChapters]);
+  }, [normalizedChapters]);
 
   const groupedBySubject = useMemo(() => {
-    const filtered = initialChapters.filter((ch) => {
+    const filtered = normalizedChapters.filter((ch) => {
       if (selectedSubject !== "ALL" && ch.subject !== selectedSubject) {
         return false;
       }
@@ -56,7 +67,7 @@ export default function StudentCoursesClient({
       map[subj].sort((a, b) => a.chapter_number - b.chapter_number);
     }
     return map;
-  }, [initialChapters, selectedSubject, statusFilter]);
+  }, [normalizedChapters, selectedSubject, statusFilter]);
 
   return (
     <div className="space-y-8 pb-16">
@@ -65,7 +76,7 @@ export default function StudentCoursesClient({
           Mes Cours & Cahier de texte
         </h1>
         <p className="text-sm text-[#5C7469] mt-1">
-          Retrouvez par matière les chapitres déjà étudiés en classe, les cours à venir ainsi que les ressources partagées.
+          Retrouvez par matière les chapitres, le détail des points vus en classe, les cours à venir ainsi que les ressources partagées.
         </p>
       </div>
 
@@ -103,8 +114,8 @@ export default function StudentCoursesClient({
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#EFECE2]">
           {[
             { id: "ALL", label: "Tout afficher" },
-            { id: "DONE", label: "Cours faits" },
-            { id: "UPCOMING", label: "Cours à venir" },
+            { id: "DONE", label: "Chapitres terminés" },
+            { id: "UPCOMING", label: "En cours / À venir" },
           ].map((st) => (
             <button
               key={st.id}
@@ -140,8 +151,7 @@ export default function StudentCoursesClient({
       ) : (
         <div className="space-y-6">
           {Object.entries(groupedBySubject).map(([subj, list]) => {
-            const doneList = list.filter((c) => c.is_completed);
-            const upcomingList = list.filter((c) => !c.is_completed);
+            const doneCount = list.filter((c) => c.is_completed).length;
 
             return (
               <div
@@ -154,125 +164,125 @@ export default function StudentCoursesClient({
                   </span>
                   <div className="flex items-center gap-2 text-xs font-semibold">
                     <span className="px-2.5 py-1 rounded-lg bg-[#E6F2EC] text-[#143628]">
-                      {doneList.length} fait(s)
+                      {doneCount} fait(s)
                     </span>
                     <span className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900">
-                      {upcomingList.length} à venir
+                      {list.length - doneCount} en cours / à venir
                     </span>
                   </div>
                 </div>
 
-                {/* COURS FAITS */}
-                {doneList.length > 0 && (
-                  <div className="space-y-2.5">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#2D6A4F] flex items-center gap-1.5">
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>Cours faits</span>
-                    </h3>
+                <div className="space-y-4">
+                  {list.map((ch) => {
+                    const hasResources = ch.resources.length > 0;
+                    const donePts = ch.points.filter(
+                      (p) => p.is_completed
+                    ).length;
 
-                    <div className="space-y-2.5">
-                      {doneList.map((ch) => {
-                        const hasResources =
-                          Array.isArray(ch.resources) &&
-                          ch.resources.length > 0;
-                        return (
-                          <div
-                            key={ch.id}
-                            className="p-4 rounded-2xl bg-[#E6F2EC]/50 border border-[#C6E0D3] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                          >
-                            <div className="space-y-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-xs font-bold px-2 py-0.5 rounded-md bg-white text-[#143628]">
-                                  Chapitre {ch.chapter_number}
-                                </span>
-                                {ch.completed_at && (
-                                  <span className="text-[11px] text-[#4A6358]">
-                                    Terminé le{" "}
-                                    {new Date(
-                                      ch.completed_at
-                                    ).toLocaleDateString("fr-FR")}
-                                  </span>
-                                )}
-                              </div>
-                              <h4 className="text-base font-bold text-[#143628]">
-                                {ch.title}
-                              </h4>
-                              {ch.description && (
-                                <p className="text-xs text-[#4A6358] leading-relaxed whitespace-pre-line">
-                                  {ch.description}
-                                </p>
-                              )}
-                            </div>
-
-                            {hasResources && (
-                              <button
-                                type="button"
-                                onClick={() => setActiveChapter(ch)}
-                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-xs font-bold transition cursor-pointer shrink-0 self-start sm:self-center"
-                              >
-                                <Paperclip className="w-3.5 h-3.5" />
-                                <span>
-                                  Ressources ({ch.resources.length})
-                                </span>
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {/* COURS À VENIR */}
-                {upcomingList.length > 0 && (
-                  <div className="space-y-2.5">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-amber-800 flex items-center gap-1.5">
-                      <Clock className="w-4 h-4" />
-                      <span>Cours à venir</span>
-                    </h3>
-
-                    <div className="space-y-2.5">
-                      {upcomingList.map((ch) => {
-                        const hasResources =
-                          Array.isArray(ch.resources) &&
-                          ch.resources.length > 0;
-                        return (
-                          <div
-                            key={ch.id}
-                            className="p-4 rounded-2xl bg-[#FAF9F5] border border-[#E5DFD0] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                          >
-                            <div className="space-y-1">
-                              <span className="text-xs font-bold px-2 py-0.5 rounded-md bg-white border border-[#DFD8C8] text-[#143628]">
-                                Chapitre {ch.chapter_number} • À venir
+                    return (
+                      <div
+                        key={ch.id}
+                        className={`rounded-2xl border overflow-hidden ${
+                          ch.is_completed
+                            ? "bg-[#E6F2EC]/40 border-[#C6E0D3]"
+                            : "bg-[#FAF9F5] border-[#E5DFD0]"
+                        }`}
+                      >
+                        <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-bold px-2.5 py-0.5 rounded-md bg-white border border-[#DFD8C8] text-[#143628]">
+                                Chapitre {ch.chapter_number}
                               </span>
-                              <h4 className="text-base font-bold text-[#143628]">
-                                {ch.title}
-                              </h4>
-                              {ch.description && (
-                                <p className="text-xs text-[#5C7469] leading-relaxed whitespace-pre-line">
-                                  {ch.description}
-                                </p>
+                              {ch.is_completed ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md bg-[#143628] text-white">
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  Fait
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900">
+                                  <Clock className="w-3 h-3" />
+                                  {ch.points.length > 0
+                                    ? `En cours (${donePts}/${ch.points.length})`
+                                    : "À venir"}
+                                </span>
                               )}
                             </div>
-
-                            {hasResources && (
-                              <button
-                                type="button"
-                                onClick={() => setActiveChapter(ch)}
-                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#E6F2EC] hover:bg-[#D4E9DE] text-[#143628] text-xs font-bold transition cursor-pointer shrink-0 self-start sm:self-center"
-                              >
-                                <Paperclip className="w-3.5 h-3.5" />
-                                <span>
-                                  Ressources ({ch.resources.length})
-                                </span>
-                              </button>
+                            <h3 className="text-base font-bold text-[#143628]">
+                              {ch.title}
+                            </h3>
+                            {ch.description && (
+                              <p className="text-xs text-[#4A6358] leading-relaxed whitespace-pre-line">
+                                {ch.description}
+                              </p>
                             )}
                           </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
+
+                          {hasResources && (
+                            <button
+                              type="button"
+                              onClick={() => setActiveChapter(ch)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#143628] hover:bg-[#1E4D3B] text-white text-xs font-bold transition cursor-pointer shrink-0 self-start sm:self-center"
+                            >
+                              <Paperclip className="w-3.5 h-3.5" />
+                              <span>Ressources ({ch.resources.length})</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {/* POINTS DE COURS DU CHAPITRE */}
+                        {ch.points.length > 0 && (
+                          <div className="border-t border-[#E5DFD0]/80 bg-white/85 p-4 space-y-2">
+                            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#2D6A4F]">
+                              <ListChecks className="w-3.5 h-3.5" />
+                              <span>Programme du chapitre</span>
+                            </div>
+
+                            <div className="space-y-1.5">
+                              {ch.points.map((pt) => (
+                                <div
+                                  key={pt.id}
+                                  className={`flex items-start gap-2.5 p-2.5 rounded-xl border ${
+                                    pt.is_completed
+                                      ? "bg-[#E6F2EC]/55 border-[#C6E0D3]"
+                                      : "bg-[#FAF9F5] border-[#ECE7DA]"
+                                  }`}
+                                >
+                                  {pt.is_completed ? (
+                                    <CheckCircle2 className="w-4 h-4 text-[#143628] shrink-0 mt-0.5" />
+                                  ) : (
+                                    <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                                  )}
+                                  <div className="space-y-0.5 flex-1">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="text-xs sm:text-sm font-semibold text-[#143628]">
+                                        {pt.title}
+                                      </span>
+                                      {pt.is_completed ? (
+                                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#143628] text-white">
+                                          Fait
+                                        </span>
+                                      ) : (
+                                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100/80 text-amber-900">
+                                          À venir
+                                        </span>
+                                      )}
+                                    </div>
+                                    {pt.details && (
+                                      <p className="text-xs text-[#5C7469]">
+                                        {pt.details}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             );
           })}

@@ -1,3 +1,11 @@
+export interface CoursePoint {
+  id: string;
+  title: string;
+  details?: string;
+  is_completed: boolean;
+  completed_at?: string | null;
+}
+
 export interface CourseResource {
   id: string;
   title: string;
@@ -16,6 +24,7 @@ export interface CourseChapter {
   description: string;
   is_completed: boolean;
   completed_at: string | null;
+  points: CoursePoint[];
   resources: CourseResource[];
   class_id?: string | null;
   created_at: string;

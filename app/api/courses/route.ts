@@ -37,7 +37,13 @@ export async function GET() {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    return NextResponse.json({ chapters: data || [] });
+    const normalized = (data || []).map((row) => ({
+      ...row,
+      points: Array.isArray(row.points) ? row.points : [],
+      resources: Array.isArray(row.resources) ? row.resources : [],
+    }));
+
+    return NextResponse.json({ chapters: normalized });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Erreur serveur" },
@@ -65,6 +71,7 @@ export async function POST(request: Request) {
     }
 
     const isCompleted = Boolean(body.is_completed);
+    const points = Array.isArray(body.points) ? body.points : [];
 
     const { data, error } = await supabase
       .from("course_chapters")
@@ -75,6 +82,7 @@ export async function POST(request: Request) {
         description: String(body.description || "").trim(),
         is_completed: isCompleted,
         completed_at: isCompleted ? new Date().toISOString() : null,
+        points,
         resources: Array.isArray(body.resources) ? body.resources : [],
         class_id: body.class_id ? String(body.class_id) : null,
         created_by: session.userId,
@@ -86,7 +94,13 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    return NextResponse.json({ chapter: data });
+    return NextResponse.json({
+      chapter: {
+        ...data,
+        points: Array.isArray(data.points) ? data.points : [],
+        resources: Array.isArray(data.resources) ? data.resources : [],
+      },
+    });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Erreur serveur" },
@@ -130,6 +144,9 @@ export async function PATCH(request: Request) {
         ? new Date().toISOString()
         : null;
     }
+    if (Array.isArray(body.points)) {
+      updates.points = body.points;
+    }
     if (Array.isArray(body.resources)) {
       updates.resources = body.resources;
     }
@@ -148,7 +165,13 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    return NextResponse.json({ chapter: data });
+    return NextResponse.json({
+      chapter: {
+        ...data,
+        points: Array.isArray(data.points) ? data.points : [],
+        resources: Array.isArray(data.resources) ? data.resources : [],
+      },
+    });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Erreur serveur" },

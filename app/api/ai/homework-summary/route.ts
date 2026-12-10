@@ -8,6 +8,7 @@ import {
   type ModelOption,
   type ModelProvider,
 } from "@/lib/ai-models";
+import type { CoursePoint } from "@/lib/courses";
 
 function getProviderConfig(provider: ModelProvider): {
   apiKey?: string;
@@ -91,7 +92,6 @@ async function callModelText(
 export async function POST(request: Request) {
   try {
     const session = await getSession();
-    // STRICTEMENT RÉSERVÉ AUX ADMINS / PROFESSEURS
     if (!session || session.role === "ELEVE") {
       return NextResponse.json(
         { error: "Accès réservé aux administrateurs." },
@@ -107,7 +107,6 @@ export async function POST(request: Request) {
     let query = supabase
       .from("course_chapters")
       .select("*")
-      .eq("is_completed", true)
       .order("subject", { ascending: true })
       .order("chapter_number", { ascending: true });
 
@@ -115,26 +114,64 @@ export async function POST(request: Request) {
       query = query.eq("subject", subjectFilter);
     }
 
-    if (periodFilter === "WEEK") {
-      const sevenDaysAgo = new Date(
-        Date.now() - 7 * 24 * 60 * 60 * 1000
-      ).toISOString();
-      query = query.gte("completed_at", sevenDaysAgo);
-    }
-
-    const { data: completedChapters, error } = await query;
+    const { data: allChapters, error } = await query;
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    if (!completedChapters || completedChapters.length === 0) {
+    const sevenDaysAgoMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const isRecent = (iso?: string | null) => {
+      if (!iso) return false;
+      const t = Date.parse(iso);
+      return !Number.isNaN(t) && t >= sevenDaysAgoMs;
+    };
+
+    const relevantItems: Array<{
+      subject: string;
+      chapter_number: number;
+      title: string;
+      description: string;
+      chapterCompleted: boolean;
+      donePoints: CoursePoint[];
+      remainingPoints: CoursePoint[];
+    }> = [];
+
+    for (const ch of allChapters || []) {
+      const pts: CoursePoint[] = Array.isArray(ch.points) ? ch.points : [];
+      const donePts = pts.filter((p) => {
+        if (!p.is_completed) return false;
+        if (periodFilter === "WEEK") {
+          return isRecent(p.completed_at) || isRecent(ch.completed_at);
+        }
+        return true;
+      });
+      const remainingPts = pts.filter((p) => !p.is_completed);
+
+      const chapterDoneInPeriod =
+        Boolean(ch.is_completed) &&
+        (periodFilter !== "WEEK" || isRecent(ch.completed_at));
+
+      if (chapterDoneInPeriod || donePts.length > 0) {
+        relevantItems.push({
+          subject: ch.subject,
+          chapter_number: ch.chapter_number,
+          title: ch.title,
+          description: ch.description || "",
+          chapterCompleted: Boolean(ch.is_completed),
+          donePoints: donePts,
+          remainingPoints: remainingPts,
+        });
+      }
+    }
+
+    if (relevantItems.length === 0) {
       return NextResponse.json(
         {
           error:
             periodFilter === "WEEK"
-              ? "Aucun chapitre n'a été coché comme fait sur les 7 derniers jours. Essayez « Tous les cours faits » ou cochez d'abord les chapitres terminés."
-              : "Aucun chapitre n'est encore coché comme « Fait ». Cochez d'abord les cours réalisés dans votre cahier de texte.",
+              ? "Aucun chapitre ni point de cours n'a été coché comme fait sur les 7 derniers jours."
+              : "Aucun chapitre ni point de cours n'est encore coché comme « Fait ». Cochez d'abord ce qui a été fait en classe.",
         },
         { status: 400 }
       );
@@ -150,7 +187,7 @@ export async function POST(request: Request) {
 
     if (availableModels.length === 0) {
       return NextResponse.json(
-        { error: "Aucune clé API IA configurée dans .env." },
+        { error: "Aucune clé API configurée dans .env." },
         { status: 500 }
       );
     }
@@ -162,42 +199,57 @@ export async function POST(request: Request) {
       ...availableModels.filter((m) => m.id !== primary.id),
     ];
 
-    const groupedBySubject: Record<string, typeof completedChapters> = {};
-    for (const ch of completedChapters) {
-      if (!groupedBySubject[ch.subject]) {
-        groupedBySubject[ch.subject] = [];
+    const groupedBySubject: Record<string, typeof relevantItems> = {};
+    for (const item of relevantItems) {
+      if (!groupedBySubject[item.subject]) {
+        groupedBySubject[item.subject] = [];
       }
-      groupedBySubject[ch.subject].push(ch);
+      groupedBySubject[item.subject].push(item);
     }
 
     const structuredInput = Object.entries(groupedBySubject)
       .map(([subj, list]) => {
-        const items = list
+        const lines = list
           .map((c) => {
-            const dateStr = c.completed_at
-              ? ` (validé le ${new Date(c.completed_at).toLocaleDateString(
-                  "fr-FR"
-                )})`
+            const statusLabel = c.chapterCompleted
+              ? "Chapitre entièrement terminé"
+              : "Chapitre en cours (seuls les points cochés ci-dessous ont été faits)";
+            const descLine = c.description
+              ? `\n  Résumé du chapitre : ${c.description}`
               : "";
-            const descStr = c.description
-              ? `\n  Contenu / notions vues : ${c.description}`
-              : "";
-            return `- Chapitre ${c.chapter_number} : ${c.title}${dateStr}${descStr}`;
+            const doneLines =
+              c.donePoints.length > 0
+                ? "\n  Points de cours FAITS :\n" +
+                  c.donePoints
+                    .map(
+                      (p) =>
+                        `    * [FAIT] ${p.title}${
+                          p.details ? ` (${p.details})` : ""
+                        }`
+                    )
+                    .join("\n")
+                : "";
+            const remLines =
+              c.remainingPoints.length > 0
+                ? "\n  Points de cours NON ENCORE FAITS (à ne pas inclure dans le devoir) :\n" +
+                  c.remainingPoints.map((p) => `    * ${p.title}`).join("\n")
+                : "";
+            return `- Chapitre ${c.chapter_number} : ${c.title} [${statusLabel}]${descLine}${doneLines}${remLines}`;
           })
-          .join("\n");
-        return `MATIÈRE : ${subj}\n${items}`;
+          .join("\n\n");
+        return `MATIÈRE : ${subj}\n${lines}`;
       })
-      .join("\n\n");
+      .join("\n\n====================\n\n");
 
     const systemPrompt =
-      "Tu es l'assistant pédagogique d'un professeur. Ton rôle est de rédiger un récapitulatif clair, fidèle et structuré UNIQUEMENT à partir des chapitres et cours réellement cochés comme faits ci-dessous, afin que le professeur puisse préparer ses devoirs de la semaine exactement sur ce qui a été vu en classe. N'invente aucun chapitre qui n'est pas dans la liste. Donne directement le texte du résumé, prêt à être utilisé.";
+      "Tu es l'assistant pédagogique d'un professeur. Ton rôle est de rédiger un récapitulatif clair, fidèle et structuré UNIQUEMENT à partir des chapitres et points de cours réellement cochés comme FAITS ci-dessous, afin que le professeur puisse préparer ses devoirs de la semaine exactement sur ce qui a été vu en classe. N'inclus JAMAIS les points marqués comme non encore faits. Donne directement le texte du résumé, prêt à être utilisé.";
 
-    const userPrompt = `Voici la liste exacte des chapitres et cours validés comme FAITS en classe :
+    const userPrompt = `Voici l'état exact d'avancement des cours en classe :
 
 ${structuredInput}
 
 ${customNote ? `Précision du professeur : ${customNote}\n` : ""}
-Rédige maintenant un texte de synthèse clair et précis présentant exactement ce qui a été fait (par matière et par chapitre/notion) pour aider le professeur à préparer les devoirs de la semaine uniquement sur ces acquis.`;
+Rédige maintenant un texte clair et précis listant exactement ce qui a été fait (par matière, chapitre et points de cours validés) pour que le professeur prépare ses devoirs uniquement sur ces notions acquises.`;
 
     const errors: string[] = [];
     for (const candidate of candidates) {
@@ -205,8 +257,7 @@ Rédige maintenant un texte de synthèse clair et précis présentant exactement
       if (res.ok) {
         return NextResponse.json({
           summary: res.text,
-          chaptersCount: completedChapters.length,
-          usedModel: candidate.label,
+          chaptersCount: relevantItems.length,
         });
       }
       errors.push(`${candidate.label}: ${res.error}`);
